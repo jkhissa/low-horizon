@@ -448,6 +448,11 @@
   border-color: rgba(255, 255, 255, 0.36);
 }
 
+.lh-hud-pill.is-quality {
+  border-color: rgba(235, 186, 102, 0.72);
+  color: #f9d89c;
+}
+
 .lh-hud-pill.is-eco {
   border-color: rgba(114, 226, 152, 0.65);
   color: #9bf2b6;
@@ -504,6 +509,21 @@
   width: min(460px, 44vw);
   height: min(340px, 50vh);
   overflow: visible;
+}
+
+.lh-mig-inv-badge {
+  position: absolute;
+  top: calc(50% + min(142px, 22vh));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 10px;
+  border: 1px solid rgba(88, 255, 138, 0.72);
+  background: rgba(6, 20, 12, 0.48);
+  border-radius: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: #7cff9f;
 }
 
 .lh-mig-readout {
@@ -631,8 +651,8 @@
   bottom: 18px;
   display: flex;
   align-items: flex-end;
-  gap: 12px;
-  padding: 10px 14px 10px;
+  gap: 10px;
+  padding: 9px 12px;
   border-radius: 14px;
   background: linear-gradient(180deg, rgba(46, 34, 24, 0.86), rgba(28, 20, 15, 0.92));
   border: 2px solid #72553a;
@@ -640,8 +660,8 @@
 }
 
 .lh-an2-dial {
-  width: 118px;
-  height: 118px;
+  width: 106px;
+  height: 106px;
   display: block;
 }
 
@@ -798,6 +818,50 @@
   color: #b4f7ce;
 }
 
+.lh-setting-row-power {
+  flex-wrap: wrap;
+}
+
+.lh-seg-group {
+  display: inline-flex;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.05);
+  flex-shrink: 0;
+}
+
+.lh-seg-btn {
+  appearance: none;
+  border: none;
+  border-right: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: rgba(246, 240, 230, 0.78);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  padding: 7px 11px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.lh-seg-btn:last-child {
+  border-right: none;
+}
+
+.lh-seg-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fffaf0;
+}
+
+.lh-seg-btn.is-on {
+  background: rgba(230, 174, 92, 0.26);
+  color: #ffe3ad;
+  box-shadow: inset 0 -2px 0 #e6ae5c;
+}
+
 .lh-controls-grid {
   margin: 14px 0 18px;
   padding: 12px 14px;
@@ -884,8 +948,13 @@
     right: 11vw;
   }
 
+  .lh-an2-cluster {
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
   .lh-an2-dial {
-    width: 104px;
-    height: 104px;
+    width: 94px;
+    height: 94px;
   }
 }

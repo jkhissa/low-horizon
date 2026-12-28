@@ -7,6 +7,7 @@ import type {
   FlightSummary,
   GameState,
   HUDState,
+  PowerMode,
   SurfaceType,
   UICallbacks,
   UIController,
@@ -45,7 +46,7 @@ export class UIManager implements UIController {
 
   private currentState: GameState = 'HANGAR';
   private currentSettings: UserSettings = {
-    powerMode: 'balanced',
+    powerMode: 'quality',
     invertPitch: false,
     muted: false,
     cameraMode: 'chase',
@@ -99,10 +100,9 @@ export class UIManager implements UIController {
     this.powerBadgeBtn.type = 'button';
     this.powerBadgeBtn.className = 'lh-hud-pill';
     this.powerBadgeBtn.dataset.testid = 'hud-power-badge';
-    this.powerBadgeBtn.title = 'Toggle Balanced / Eco Power Mode';
+    this.powerBadgeBtn.title = 'Cycle Power Mode (Quality / Balanced / Eco)';
     this.powerBadgeBtn.addEventListener('click', () => {
-      const next = this.currentSettings.powerMode === 'eco' ? 'balanced' : 'eco';
-      callbacks.onChangePowerMode(next);
+      callbacks.onChangePowerMode(nextPowerMode(this.currentSettings.powerMode));
     });
 
     this.camBadgeBtn = document.createElement('button');
@@ -195,10 +195,7 @@ export class UIManager implements UIController {
     }
 
     if (this.powerBadgeBtn) {
-      const isEco = hud.powerMode === 'eco';
-      const fpsLabel = hud.fps > 0 ? ` ${Math.round(hud.fps)}` : '';
-      this.powerBadgeBtn.textContent = `${isEco ? 'ECO' : 'BAL'}${fpsLabel}`;
-      this.powerBadgeBtn.classList.toggle('is-eco', isEco);
+      this.applyPowerBadge(hud.powerMode, hud.fps);
     }
     if (this.camBadgeBtn) {
       this.camBadgeBtn.textContent = hud.cameraMode === 'cockpit' ? 'COCKPIT [C]' : 'CHASE [C]';
@@ -219,9 +216,7 @@ export class UIManager implements UIController {
     this.pauseModal?.updateSettings(settings);
 
     if (this.powerBadgeBtn) {
-      const isEco = settings.powerMode === 'eco';
-      this.powerBadgeBtn.textContent = isEco ? 'ECO 30' : 'BAL 60';
-      this.powerBadgeBtn.classList.toggle('is-eco', isEco);
+      this.applyPowerBadge(settings.powerMode, 0);
     }
     if (this.camBadgeBtn) {
       this.camBadgeBtn.textContent = settings.cameraMode === 'cockpit' ? 'COCKPIT [C]' : 'CHASE [C]';
@@ -252,4 +247,20 @@ export class UIManager implements UIController {
     this.pauseBadgeBtn = null;
     this.corridorWarnEl = null;
   }
+
+  private applyPowerBadge(mode: PowerMode, measuredFps: number): void {
+    if (!this.powerBadgeBtn) return;
+    const prefix = mode === 'quality' ? 'QUAL' : mode === 'eco' ? 'ECO' : 'BAL';
+    const defaultFps = mode === 'eco' ? 30 : 60;
+    const fps = measuredFps > 0 ? Math.round(measuredFps) : defaultFps;
+    this.powerBadgeBtn.textContent = `${prefix} ${fps}`;
+    this.powerBadgeBtn.classList.toggle('is-quality', mode === 'quality');
+    this.powerBadgeBtn.classList.toggle('is-eco', mode === 'eco');
+  }
+}
+
+function nextPowerMode(current: PowerMode): PowerMode {
+  if (current === 'quality') return 'balanced';
+  if (current === 'balanced') return 'eco';
+  return 'quality';
 }

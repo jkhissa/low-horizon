@@ -4,6 +4,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const RAD_TO_DEG = 180 / Math.PI;
 const PITCH_PX_PER_DEG = 4.2;
 const HDG_PX_PER_DEG = 4.4;
+const INVERTED_THRESHOLD_RAD = (115 * Math.PI) / 180;
 
 function normalizeDeg(deg: number): number {
   return ((deg % 360) + 360) % 360;
@@ -30,6 +31,7 @@ export class MigVectorHud {
   private readonly headingNumText: SVGTextElement;
   private readonly bearingCaret: SVGGElement;
   private readonly ladderGroup: SVGGElement;
+  private readonly invBadgeEl: HTMLDivElement;
   private readonly speedValEl: HTMLDivElement;
   private readonly altBoxEl: HTMLDivElement;
   private readonly altValEl: HTMLDivElement;
@@ -189,12 +191,12 @@ export class MigVectorHud {
 
     this.ladderGroup.append(horizonL, horizonR);
 
-    // Pitch rungs every 10 deg from -40 to +40
-    for (let deg = -40; deg <= 40; deg += 10) {
+    // Pitch rungs every 10 deg across full aerobatic range (-80 to +80)
+    for (let deg = -80; deg <= 80; deg += 10) {
       if (deg === 0) continue;
       const y = -deg * PITCH_PX_PER_DEG;
       const isNeg = deg < 0;
-      const rungW = 66;
+      const rungW = Math.abs(deg) >= 60 ? 54 : 66;
       const gap = 28;
       const hook = isNeg ? -7 : 7;
 
@@ -240,6 +242,12 @@ export class MigVectorHud {
     centerDot.setAttribute('r', '2');
     centerDot.setAttribute('fill', '#58ff8a');
     centerSvg.appendChild(centerDot);
+
+    // Subtle inverted-flight indicator shown when |roll| > 115 deg
+    this.invBadgeEl = document.createElement('div');
+    this.invBadgeEl.className = 'lh-mig-inv-badge lh-hidden';
+    this.invBadgeEl.dataset.testid = 'hud-mig-inv';
+    this.invBadgeEl.textContent = 'INV';
 
     // 3. Left Airspeed Box (km/h)
     const speedBox = document.createElement('div');
@@ -299,7 +307,15 @@ export class MigVectorHud {
     this.bearingValEl.textContent = 'BRG 000°';
     bottomRight.append(dstLbl, this.distValEl, this.bearingValEl);
 
-    this.root.append(headingWrap, centerSvg, speedBox, this.altBoxEl, bottomLeft, bottomRight);
+    this.root.append(
+      headingWrap,
+      centerSvg,
+      this.invBadgeEl,
+      speedBox,
+      this.altBoxEl,
+      bottomLeft,
+      bottomRight,
+    );
   }
 
   setVisible(visible: boolean): void {
@@ -320,13 +336,16 @@ export class MigVectorHud {
     const caretX = Math.max(22, Math.min(338, 180 + diff * HDG_PX_PER_DEG));
     this.bearingCaret.setAttribute('transform', `translate(${caretX.toFixed(1)}, 0)`);
 
-    // Pitch ladder: bank rotates horizon opposite to aircraft roll; nose-up pushes horizon down
+    // Full 360° pitch ladder: bank rotates horizon opposite to aircraft roll; nose-up pushes horizon down
     const rollDeg = -hud.rollRad * RAD_TO_DEG;
     const pitchPx = hud.pitchRad * RAD_TO_DEG * PITCH_PX_PER_DEG;
     this.ladderGroup.setAttribute(
       'transform',
       `rotate(${rollDeg.toFixed(2)}) translate(0, ${pitchPx.toFixed(2)})`,
     );
+
+    const isInverted = Math.abs(hud.rollRad) > INVERTED_THRESHOLD_RAD;
+    this.invBadgeEl.classList.toggle('lh-hidden', !isInverted);
 
     // Numeric readouts
     this.speedValEl.textContent = String(Math.max(0, Math.round(hud.airspeedKmh)));

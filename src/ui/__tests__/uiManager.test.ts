@@ -29,11 +29,14 @@ const MOCK_AIRCRAFT: readonly AircraftConfig[] = [
     dragDecel: 0.95,
     climbSpeedFactor: 0.45,
     maxPitchRad: 0.65,
-    pitchRate: 1.65,
+    pitchRate: 1.95,
     pitchReturnRate: 0.75,
     maxRollRad: 1.18,
-    rollRate: 3.1,
+    rollRate: 3.6,
     rollReturnRate: 0.85,
+    yawRate: 0.85,
+    uprightAssistMaxRollRad: 0.4363,
+    uprightAssistMaxPitchRad: 0.349,
     turnFactor: 1.15,
     maxTanBank: 2.0,
     stallNoseDropRate: 0.55,
@@ -62,11 +65,14 @@ const MOCK_AIRCRAFT: readonly AircraftConfig[] = [
     dragDecel: 1.25,
     climbSpeedFactor: 0.35,
     maxPitchRad: 0.5,
-    pitchRate: 1.3,
+    pitchRate: 1.45,
     pitchReturnRate: 1.35,
     maxRollRad: 0.82,
-    rollRate: 2.05,
+    rollRate: 2.25,
     rollReturnRate: 1.75,
+    yawRate: 1.05,
+    uprightAssistMaxRollRad: 0.4363,
+    uprightAssistMaxPitchRad: 0.349,
     turnFactor: 1.45,
     maxTanBank: 1.2,
     stallNoseDropRate: 0.35,
@@ -113,7 +119,7 @@ const MOCK_BIOMES: readonly BiomeMeta[] = [
 ];
 
 const INITIAL_SETTINGS: UserSettings = {
-  powerMode: 'balanced',
+  powerMode: 'quality',
   invertPitch: false,
   muted: false,
   cameraMode: 'chase',
@@ -155,7 +161,7 @@ function makeHud(overrides: Partial<HUDState> = {}): HUDState {
     skimming: false,
     corridorWarning: false,
     cameraMode: 'chase',
-    powerMode: 'balanced',
+    powerMode: 'quality',
     muted: false,
     fps: 60,
     ...overrides,
@@ -170,7 +176,7 @@ describe('UIManager', () => {
     container = document.getElementById('ui-root') as HTMLDivElement;
   });
 
-  it('mounts all DESIGN §6 required data-testid hooks', () => {
+  it('mounts all DESIGN_V2 required data-testid hooks including 3-tier power and 360° HUD elements', () => {
     const ui = createUIController();
     const callbacks = makeCallbacks();
     ui.mount(container, MOCK_AIRCRAFT, MOCK_BIOMES, INITIAL_SETTINGS, callbacks);
@@ -186,9 +192,14 @@ describe('UIManager', () => {
       'biome-card-northern-levant',
       'btn-launch-flight',
       'hud-mig29',
+      'hud-mig-inv',
       'hud-an2',
+      'an2-attitude-dial',
+      'an2-attitude-card',
       'hud-power-badge',
       'modal-pause',
+      'toggle-power-quality',
+      'toggle-power-balanced',
       'toggle-power-eco',
       'toggle-invert-pitch',
       'btn-resume',
@@ -209,7 +220,7 @@ describe('UIManager', () => {
     expect(container.children.length).toBe(0);
   });
 
-  it('drives Hangar and Landscape selection callbacks and active screen classes', () => {
+  it('drives Hangar and Landscape selection callbacks and displays GTA San Andreas controls hint', () => {
     const ui = createUIController();
     const callbacks = makeCallbacks();
     ui.mount(container, MOCK_AIRCRAFT, MOCK_BIOMES, INITIAL_SETTINGS, callbacks);
@@ -218,6 +229,8 @@ describe('UIManager', () => {
     const landscape = container.querySelector('[data-testid="screen-landscape"]')!;
     expect(hangar.classList.contains('is-active')).toBe(true);
     expect(landscape.classList.contains('is-active')).toBe(false);
+    expect(hangar.textContent).toContain('W/S Throttle');
+    expect(hangar.textContent).toContain('Q/E Yaw');
 
     (container.querySelector('[data-testid="aircraft-card-an2"]') as HTMLButtonElement).click();
     expect(callbacks.onSelectAircraft).toHaveBeenCalledWith('an2');
@@ -236,7 +249,7 @@ describe('UIManager', () => {
     expect(callbacks.onLaunchFlight).toHaveBeenCalledTimes(1);
   });
 
-  it('switches between MiG-29 vector HUD and An-2 analog dials and updates live readouts', () => {
+  it('renders 360° MiG-29 vector HUD (-80..+80 ladder + INV badge) and 4-dial An-2 attitude HUD', () => {
     const ui = createUIController();
     const callbacks = makeCallbacks();
     ui.mount(container, MOCK_AIRCRAFT, MOCK_BIOMES, INITIAL_SETTINGS, callbacks);
@@ -245,15 +258,26 @@ describe('UIManager', () => {
     ui.setState('FLYING', { aircraftId: 'mig29', biomeId: 'european-city' });
     const migHud = container.querySelector('[data-testid="hud-mig29"]')!;
     const an2Hud = container.querySelector('[data-testid="hud-an2"]')!;
+    const invBadge = container.querySelector('[data-testid="hud-mig-inv"]')!;
     expect(migHud.classList.contains('lh-hidden')).toBe(false);
     expect(an2Hud.classList.contains('lh-hidden')).toBe(true);
 
-    // Low altitude warning triggers pulse class (< 25 m)
+    // Pitch ladder spans -80..+80 degrees
+    const ladderTexts = Array.from(migHud.querySelectorAll('.lh-mig-center-svg text')).map(
+      (el) => el.textContent,
+    );
+    expect(ladderTexts).toContain('80');
+    expect(ladderTexts).toContain('60');
+    expect(ladderTexts).toContain('10');
+
+    // Upright flight: INV hidden, low altitude warning active below 25 m
     ui.updateHUD(
       makeHud({
         aircraftId: 'mig29',
         airspeedKmh: 382,
         altitudeM: 14,
+        rollRad: 0.4,
+        pitchRad: 0.25,
         lowAltWarning: true,
         afterburner: true,
         throttle: 0.94,
@@ -265,11 +289,30 @@ describe('UIManager', () => {
     expect(migHud.textContent).toContain('4.2 km');
     expect(migHud.textContent).toContain('FORSAZH');
     expect(migHud.querySelector('.is-low-alt')).not.toBeNull();
+    expect(invBadge.classList.contains('lh-hidden')).toBe(true);
 
-    // Switch to An-2
+    // Inverted flight (|roll| > 115 deg): INV visible and full 180 deg rotation applied
+    ui.updateHUD(
+      makeHud({
+        aircraftId: 'mig29',
+        rollRad: Math.PI,
+        pitchRad: -0.7,
+      }),
+    );
+    expect(invBadge.classList.contains('lh-hidden')).toBe(false);
+    expect(invBadge.textContent).toBe('INV');
+    const ladderGroup = migHud.querySelector('.lh-mig-center-svg g g');
+    expect(ladderGroup?.getAttribute('transform')).toContain('rotate(-180.00)');
+
+    // Knife-edge 90 deg roll: INV hidden again
+    ui.updateHUD(makeHud({ aircraftId: 'mig29', rollRad: Math.PI / 2 }));
+    expect(invBadge.classList.contains('lh-hidden')).toBe(true);
+
+    // Switch to An-2 (4-dial analog cluster including Attitude/Horizon dial)
     ui.setState('FLYING', { aircraftId: 'an2', biomeId: 'siberian-tundra' });
     expect(migHud.classList.contains('lh-hidden')).toBe(true);
     expect(an2Hud.classList.contains('lh-hidden')).toBe(false);
+    expect(an2Hud.querySelectorAll('svg').length).toBe(4);
 
     ui.updateHUD(
       makeHud({
@@ -281,28 +324,68 @@ describe('UIManager', () => {
         beaconDistanceM: 3100,
         headingDeg: 90,
         beaconBearingDeg: 45,
+        rollRad: -Math.PI,
+        pitchRad: 0.35,
       }),
     );
     expect(an2Hud.textContent).toContain('118');
     expect(an2Hud.textContent).toContain('3.1 km');
-    expect(an2Hud.querySelectorAll('svg').length).toBe(3);
+    const attCard = an2Hud.querySelector('[data-testid="an2-attitude-card"]');
+    expect(attCard?.getAttribute('transform')).toContain('rotate(180.0 60 60)');
+    expect(attCard?.getAttribute('transform')).toContain('translate(0,');
   });
 
-  it('wires Pause settings toggles, Crash recovery buttons, and Arrival summary actions', () => {
+  it('wires 3-tier Power Mode controls, HUD badge cycling, GTA controls legend, Crash & Arrival flows', () => {
     const ui = createUIController();
     const callbacks = makeCallbacks();
     ui.mount(container, MOCK_AIRCRAFT, MOCK_BIOMES, INITIAL_SETTINGS, callbacks);
 
-    // Pause modal
-    ui.setState('PAUSED', { aircraftId: 'mig29', biomeId: 'european-city' });
-    expect(container.querySelector('[data-testid="modal-pause"]')?.classList.contains('is-active')).toBe(true);
+    const powerBadge = container.querySelector('[data-testid="hud-power-badge"]') as HTMLButtonElement;
+    expect(container.dataset.powerMode).toBe('quality');
+    expect(powerBadge.textContent).toBe('QUAL 60');
 
-    (container.querySelector('[data-testid="toggle-power-eco"]') as HTMLButtonElement).click();
-    expect(callbacks.onChangePowerMode).toHaveBeenCalledWith('eco');
+    // Top-right badge cycles quality -> balanced -> eco -> quality
+    powerBadge.click();
+    expect(callbacks.onChangePowerMode).toHaveBeenLastCalledWith('balanced');
+
+    ui.updateSettings({ ...INITIAL_SETTINGS, powerMode: 'balanced' });
+    expect(powerBadge.textContent).toBe('BAL 60');
+    powerBadge.click();
+    expect(callbacks.onChangePowerMode).toHaveBeenLastCalledWith('eco');
+
+    ui.updateSettings({ ...INITIAL_SETTINGS, powerMode: 'eco' });
+    expect(powerBadge.textContent).toBe('ECO 30');
+    powerBadge.click();
+    expect(callbacks.onChangePowerMode).toHaveBeenLastCalledWith('quality');
+
+    // Pause modal: 3-tier segmented power buttons + GTA San Andreas controls legend
+    ui.setState('PAUSED', { aircraftId: 'mig29', biomeId: 'european-city' });
+    const pauseEl = container.querySelector('[data-testid="modal-pause"]')!;
+    expect(pauseEl.classList.contains('is-active')).toBe(true);
+
+    const controlsText = pauseEl.querySelector('[data-testid="pause-controls-grid"]')?.textContent ?? '';
+    expect(controlsText).toContain('W / S');
+    expect(controlsText).toContain('Shift / Ctrl');
+    expect(controlsText).toContain('A / D');
+    expect(controlsText).toContain('Q / E');
+    expect(controlsText).toContain('P / Esc');
+
+    const qualBtn = container.querySelector('[data-testid="toggle-power-quality"]') as HTMLButtonElement;
+    const balBtn = container.querySelector('[data-testid="toggle-power-balanced"]') as HTMLButtonElement;
+    const ecoBtn = container.querySelector('[data-testid="toggle-power-eco"]') as HTMLButtonElement;
+
+    qualBtn.click();
+    expect(callbacks.onChangePowerMode).toHaveBeenLastCalledWith('quality');
+    balBtn.click();
+    expect(callbacks.onChangePowerMode).toHaveBeenLastCalledWith('balanced');
+    ecoBtn.click();
+    expect(callbacks.onChangePowerMode).toHaveBeenLastCalledWith('eco');
 
     ui.updateSettings({ ...INITIAL_SETTINGS, powerMode: 'eco', invertPitch: true });
     expect(container.dataset.powerMode).toBe('eco');
-    expect(container.querySelector('[data-testid="hud-power-badge"]')?.textContent).toContain('ECO');
+    expect(ecoBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(qualBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(balBtn.getAttribute('aria-pressed')).toBe('false');
 
     (container.querySelector('[data-testid="toggle-invert-pitch"]') as HTMLButtonElement).click();
     expect(callbacks.onToggleInvertPitch).toHaveBeenCalledWith(false);

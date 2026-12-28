@@ -1,15 +1,22 @@
 import type { HUDState } from '../../contracts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const RAD_TO_DEG = 180 / Math.PI;
+const ATT_PITCH_PX_PER_DEG = 0.85;
 
 function normalizeDeg(deg: number): number {
   return ((deg % 360) + 360) % 360;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
 }
 
 /**
  * Vintage Soviet utility analog round dial cluster for Antonov An-2 "Kukuruznik".
  * Styled in warm cream/amber bakelite tones along the lower corner:
  * - Airspeed dial (0..200 km/h)
+ * - Attitude / Artificial Horizon dial (full 360° roll + pitch sphere card)
  * - Altimeter dial (0..500 m AGL, low-alt highlight below 25 m)
  * - Compass dial (rotating card + destination bearing needle)
  * - Right-corner brass/bakelite destination distance & throttle plate
@@ -19,6 +26,7 @@ export class An2AnalogHud {
 
   private readonly speedNeedle: SVGLineElement;
   private readonly speedNumText: SVGTextElement;
+  private readonly attitudeCard: SVGGElement;
   private readonly altSvg: SVGSVGElement;
   private readonly altNeedle: SVGLineElement;
   private readonly altNumText: SVGTextElement;
@@ -42,20 +50,24 @@ export class An2AnalogHud {
     this.speedNeedle = speedDial.needle;
     this.speedNumText = speedDial.numText;
 
-    // 2. Altitude Dial (0..500 m)
+    // 2. Attitude / Artificial Horizon Dial (full 360° roll + pitch)
+    const attitudeDial = createAttitudeDial();
+    this.attitudeCard = attitudeDial.cardGroup;
+
+    // 3. Altitude Dial (0..500 m)
     const altDial = createBaseDial('M AGL', 'ALT', [0, 100, 200, 300, 400, 500]);
     this.altSvg = altDial.svg;
     this.altNeedle = altDial.needle;
     this.altNumText = altDial.numText;
 
-    // 3. Compass Dial with Destination Needle
+    // 4. Compass Dial with Destination Needle
     const compassDial = createCompassDial();
     this.compassCard = compassDial.cardGroup;
     this.beaconNeedle = compassDial.beaconNeedle;
 
-    cluster.append(speedDial.svg, altDial.svg, compassDial.svg);
+    cluster.append(speedDial.svg, attitudeDial.svg, altDial.svg, compassDial.svg);
 
-    // 4. Right-hand Destination & Throttle Plate
+    // 5. Right-hand Destination & Throttle Plate
     const plate = document.createElement('div');
     plate.className = 'lh-an2-side-plate';
 
@@ -95,6 +107,14 @@ export class An2AnalogHud {
     this.speedNeedle.setAttribute('transform', `rotate(${speedAngle.toFixed(1)} 60 60)`);
     this.speedNumText.textContent = String(Math.max(0, Math.round(hud.airspeedKmh)));
 
+    // Attitude / Artificial Horizon: full 360° roll + clamped smooth pitch translation
+    const rollDeg = -hud.rollRad * RAD_TO_DEG;
+    const pitchPx = clamp(hud.pitchRad * RAD_TO_DEG * ATT_PITCH_PX_PER_DEG, -44, 44);
+    this.attitudeCard.setAttribute(
+      'transform',
+      `rotate(${rollDeg.toFixed(1)} 60 60) translate(0, ${pitchPx.toFixed(1)})`,
+    );
+
     // Altitude needle: -135 deg (0 m) -> +135 deg (500 m)
     const clampedAlt = Math.max(0, Math.min(500, hud.altitudeM));
     const altAngle = -135 + (clampedAlt / 500) * 270;
@@ -116,6 +136,159 @@ export class An2AnalogHud {
     this.thrValEl.textContent = `THR ${Math.round(Math.max(0, Math.min(1, hud.throttle)) * 100)}%`;
     this.skimTagEl.classList.toggle('lh-hidden', !hud.skimming && hud.altitudeM >= 25);
   }
+}
+
+function createAttitudeDial(): {
+  svg: SVGSVGElement;
+  cardGroup: SVGGElement;
+} {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 120 120');
+  svg.classList.add('lh-an2-dial');
+  svg.dataset.testid = 'an2-attitude-dial';
+
+  // Clip circle for moving sky/earth card
+  const defs = document.createElementNS(SVG_NS, 'defs');
+  const clip = document.createElementNS(SVG_NS, 'clipPath');
+  clip.setAttribute('id', 'lh-an2-att-clip');
+  const clipCircle = document.createElementNS(SVG_NS, 'circle');
+  clipCircle.setAttribute('cx', '60');
+  clipCircle.setAttribute('cy', '60');
+  clipCircle.setAttribute('r', '49');
+  clip.appendChild(clipCircle);
+  defs.appendChild(clip);
+  svg.appendChild(defs);
+
+  // Outer bakelite bezel
+  const outer = document.createElementNS(SVG_NS, 'circle');
+  outer.setAttribute('cx', '60');
+  outer.setAttribute('cy', '60');
+  outer.setAttribute('r', '57');
+  outer.setAttribute('fill', '#2a1f16');
+  outer.setAttribute('stroke', '#8c6945');
+  outer.setAttribute('stroke-width', '3');
+  svg.appendChild(outer);
+
+  // Clipped moving sky/earth sphere card
+  const clippedWrap = document.createElementNS(SVG_NS, 'g');
+  clippedWrap.setAttribute('clip-path', 'url(#lh-an2-att-clip)');
+
+  const cardGroup = document.createElementNS(SVG_NS, 'g');
+  cardGroup.dataset.testid = 'an2-attitude-card';
+
+  const skyRect = document.createElementNS(SVG_NS, 'rect');
+  skyRect.setAttribute('x', '-80');
+  skyRect.setAttribute('y', '-120');
+  skyRect.setAttribute('width', '280');
+  skyRect.setAttribute('height', '180');
+  skyRect.setAttribute('fill', '#4f7fa3');
+
+  const earthRect = document.createElementNS(SVG_NS, 'rect');
+  earthRect.setAttribute('x', '-80');
+  earthRect.setAttribute('y', '60');
+  earthRect.setAttribute('width', '280');
+  earthRect.setAttribute('height', '180');
+  earthRect.setAttribute('fill', '#6e492e');
+
+  const horizonLine = document.createElementNS(SVG_NS, 'line');
+  horizonLine.setAttribute('x1', '-60');
+  horizonLine.setAttribute('x2', '180');
+  horizonLine.setAttribute('y1', '60');
+  horizonLine.setAttribute('y2', '60');
+  horizonLine.setAttribute('stroke', '#f6e7c8');
+  horizonLine.setAttribute('stroke-width', '2');
+
+  cardGroup.append(skyRect, earthRect, horizonLine);
+
+  // Subtle pitch reference bars on the moving card
+  const pitchMarks = [-40, -20, -10, 10, 20, 40];
+  for (const deg of pitchMarks) {
+    const y = 60 - deg * ATT_PITCH_PX_PER_DEG;
+    const halfW = Math.abs(deg) % 20 === 0 ? 15 : 9;
+    const mark = document.createElementNS(SVG_NS, 'line');
+    mark.setAttribute('x1', String(60 - halfW));
+    mark.setAttribute('x2', String(60 + halfW));
+    mark.setAttribute('y1', y.toFixed(1));
+    mark.setAttribute('y2', y.toFixed(1));
+    mark.setAttribute('stroke', '#f6e7c8');
+    mark.setAttribute('stroke-opacity', '0.82');
+    mark.setAttribute('stroke-width', Math.abs(deg) % 20 === 0 ? '1.3' : '1');
+    cardGroup.appendChild(mark);
+  }
+
+  // Top zenith pointer on the card (rotates with bank to show 360° roll index)
+  const rollPointer = document.createElementNS(SVG_NS, 'polygon');
+  rollPointer.setAttribute('points', '60,13 56,20 64,20');
+  rollPointer.setAttribute('fill', '#f5e7c8');
+  cardGroup.appendChild(rollPointer);
+
+  clippedWrap.appendChild(cardGroup);
+  svg.appendChild(clippedWrap);
+
+  // Inner brass rim
+  const rim = document.createElementNS(SVG_NS, 'circle');
+  rim.setAttribute('cx', '60');
+  rim.setAttribute('cy', '60');
+  rim.setAttribute('r', '50');
+  rim.setAttribute('fill', 'none');
+  rim.setAttribute('stroke', '#a37b4b');
+  rim.setAttribute('stroke-width', '1.6');
+  svg.appendChild(rim);
+
+  // Fixed bank index ticks around rim (0, ±30, ±60, ±90, 180)
+  const bankTicks = [0, 30, -30, 60, -60, 90, -90, 180];
+  for (const deg of bankTicks) {
+    const rad = ((deg - 90) * Math.PI) / 180;
+    const r1 = 49;
+    const r2 = deg === 0 || deg === 180 ? 43 : 45;
+    const tick = document.createElementNS(SVG_NS, 'line');
+    tick.setAttribute('x1', (60 + Math.cos(rad) * r1).toFixed(1));
+    tick.setAttribute('y1', (60 + Math.sin(rad) * r1).toFixed(1));
+    tick.setAttribute('x2', (60 + Math.cos(rad) * r2).toFixed(1));
+    tick.setAttribute('y2', (60 + Math.sin(rad) * r2).toFixed(1));
+    tick.setAttribute('stroke', deg === 0 ? '#f5b349' : '#ead8b4');
+    tick.setAttribute('stroke-width', deg === 0 ? '1.8' : '1.2');
+    svg.appendChild(tick);
+  }
+
+  // Fixed central vintage aircraft silhouette (dark outline + warm amber bar)
+  const wingsShadow = document.createElementNS(SVG_NS, 'path');
+  wingsShadow.setAttribute('d', 'M 33 60 L 52 60 L 56 64 L 60 60 L 64 64 L 68 60 L 87 60');
+  wingsShadow.setAttribute('fill', 'none');
+  wingsShadow.setAttribute('stroke', '#21160d');
+  wingsShadow.setAttribute('stroke-width', '4.2');
+  wingsShadow.setAttribute('stroke-linecap', 'round');
+  wingsShadow.setAttribute('stroke-linejoin', 'round');
+
+  const wings = document.createElementNS(SVG_NS, 'path');
+  wings.setAttribute('d', 'M 33 60 L 52 60 L 56 64 L 60 60 L 64 64 L 68 60 L 87 60');
+  wings.setAttribute('fill', 'none');
+  wings.setAttribute('stroke', '#f5b349');
+  wings.setAttribute('stroke-width', '2.2');
+  wings.setAttribute('stroke-linecap', 'round');
+  wings.setAttribute('stroke-linejoin', 'round');
+
+  const centerDot = document.createElementNS(SVG_NS, 'circle');
+  centerDot.setAttribute('cx', '60');
+  centerDot.setAttribute('cy', '60');
+  centerDot.setAttribute('r', '2.4');
+  centerDot.setAttribute('fill', '#f5b349');
+  centerDot.setAttribute('stroke', '#21160d');
+  centerDot.setAttribute('stroke-width', '1');
+
+  const label = document.createElementNS(SVG_NS, 'text');
+  label.setAttribute('x', '60');
+  label.setAttribute('y', '103');
+  label.setAttribute('text-anchor', 'middle');
+  label.setAttribute('fill', '#f3e5c6');
+  label.setAttribute('font-size', '7.5');
+  label.setAttribute('font-weight', '700');
+  label.setAttribute('font-family', 'sans-serif');
+  label.textContent = 'HORIZON';
+
+  svg.append(wingsShadow, wings, centerDot, label);
+
+  return { svg, cardGroup };
 }
 
 function createBaseDial(

@@ -20,11 +20,17 @@ function getDefaultAudioContextCtor(): AudioContextCtor | null {
 }
 
 /**
- * Procedural 100% offline Web Audio engine for Low Horizon.
+ * Procedural 100% offline Web Audio engine for Low Horizon (v1.1).
  * - Lazily creates & unlocks AudioContext on user gesture (never throws if blocked).
- * - Distinct continuous synth graphs for MiG-29 (jet turbine + airflow + afterburner rumble)
- *   and An-2 (low-frequency AM radial piston chug + warm harmonic + gentle wind).
- * - Low-altitude surface-skim wind-rush layer (<= 25 m AGL).
+ * - MiG-29 realistic relaxing jet soundscape:
+ *   1. Broadband jet roar (filtered pink noise, 160-520 Hz BP + 560-820 Hz LP)
+ *   2. Deep sub-bass thrust rumble (filtered brown noise 68-140 Hz + pure sine sub 46-90 Hz)
+ *   3. Gentle canopy airflow wind (filtered pink noise 380-860 Hz)
+ *   4. Subtle distant sine-only turbine hum (145-290 Hz, LP 360 Hz, gain <= 0.024)
+ *   5. Warm resonant afterburner swell (brown noise 110 Hz BP + 240 Hz LP)
+ *   All routed through a master warmth low-pass shelf (3800 Hz, Q = 0.5).
+ * - An-2 warm radial piston chug (22-48 Hz AM pulse) + pink-noise gentle wind.
+ * - Soft pink-noise low-altitude surface-skim whoosh (<= 25 m AGL).
  * - Arrival harmonic triad chime & soft low-passed crash thud.
  * - Smooth mute ramping & immediate AudioContext suspend on pause/hidden tab.
  */
@@ -42,17 +48,25 @@ export class WebAudioEngine implements AudioEngine {
   private masterGain: GainNode | null = null;
   private flightBusGain: GainNode | null = null;
 
-  // MiG-29 jet synth nodes
+  // MiG-29 warm broadband jet synth nodes
   private jetBusGain: GainNode | null = null;
-  private jetTurbineOsc: OscillatorNode | null = null;
-  private jetTurbineHarmOsc: OscillatorNode | null = null;
-  private jetTurbineFilter: BiquadFilterNode | null = null;
-  private jetTurbineGain: GainNode | null = null;
-  private jetAirflowFilter: BiquadFilterNode | null = null;
-  private jetAirflowGain: GainNode | null = null;
-  private jetRumbleOsc: OscillatorNode | null = null;
+  // Layer 1: Broadband jet roar (pink noise)
+  private jetRoarBandpass: BiquadFilterNode | null = null;
+  private jetRoarLowpass: BiquadFilterNode | null = null;
+  private jetRoarGain: GainNode | null = null;
+  // Layer 2: Deep low-end thrust rumble (brown noise + pure sine sub)
   private jetRumbleFilter: BiquadFilterNode | null = null;
   private jetRumbleGain: GainNode | null = null;
+  private jetSubOsc: OscillatorNode | null = null;
+  private jetSubGain: GainNode | null = null;
+  // Layer 3: Gentle airflow / canopy wind (pink noise)
+  private jetWindFilter: BiquadFilterNode | null = null;
+  private jetWindGain: GainNode | null = null;
+  // Layer 4: Subtle distant sine-only turbine hum (gain <= 0.024)
+  private jetTurbineOsc: OscillatorNode | null = null;
+  private jetTurbineGain: GainNode | null = null;
+  // Layer 5: Warm resonant afterburner swell (brown noise)
+  private jetAbGain: GainNode | null = null;
 
   // An-2 radial piston synth nodes
   private propBusGain: GainNode | null = null;
@@ -65,12 +79,13 @@ export class WebAudioEngine implements AudioEngine {
   private propWindFilter: BiquadFilterNode | null = null;
   private propWindGain: GainNode | null = null;
 
-  // Shared noise & low-altitude skim layer
-  private noiseSource: AudioBufferSourceNode | null = null;
+  // Shared looping pink & brown noise sources + low-altitude skim layer
+  private pinkNoiseSource: AudioBufferSourceNode | null = null;
+  private brownNoiseSource: AudioBufferSourceNode | null = null;
   private skimFilter: BiquadFilterNode | null = null;
   private skimGain: GainNode | null = null;
 
-  // Keep references to started sources for clean disposal
+  // Keep references to started continuous oscillators for clean disposal
   private oscillators: OscillatorNode[] = [];
 
   constructor(options: WebAudioEngineOptions = {}) {
@@ -138,45 +153,65 @@ export class WebAudioEngine implements AudioEngine {
     }
 
     if (this.profile === 'mig29') {
-      // MiG-29: Turbine 120-340 Hz + harmonic + bandpass airflow hiss + afterburner sub-rumble 55-110 Hz
-      const turbineFreq = 120 + throttle * 165 + speedNorm * 40 + (params.afterburner ? 25 : 0);
-      if (this.jetTurbineOsc) {
-        this.setTarget(this.jetTurbineOsc.frequency, turbineFreq, now, 0.06);
+      // 1. Broadband Jet Roar (pink noise, 160-520 Hz bandpass + 560-820 Hz warm lowpass)
+      const roarCenter = clamp(160 + throttle * 240 + speedNorm * 90, 160, 520);
+      const roarRollOff = clamp(560 + throttle * 260, 560, 820);
+      const roarGain = clamp(0.14 + throttle * 0.14, 0.14, 0.28);
+      if (this.jetRoarBandpass) {
+        this.setTarget(this.jetRoarBandpass.frequency, roarCenter, now, 0.09);
       }
-      if (this.jetTurbineHarmOsc) {
-        this.setTarget(this.jetTurbineHarmOsc.frequency, turbineFreq * 2.01, now, 0.06);
+      if (this.jetRoarLowpass) {
+        this.setTarget(this.jetRoarLowpass.frequency, roarRollOff, now, 0.09);
       }
-      if (this.jetTurbineFilter) {
-        this.setTarget(this.jetTurbineFilter.frequency, 450 + throttle * 950 + speedNorm * 420, now, 0.08);
-      }
-      if (this.jetTurbineGain) {
-        this.setTarget(this.jetTurbineGain.gain, 0.07 + throttle * 0.11, now, 0.08);
-      }
-
-      // High-speed airflow hiss
-      if (this.jetAirflowFilter) {
-        this.setTarget(this.jetAirflowFilter.frequency, 900 + speedNorm * 1400 + bankFactor * 450, now, 0.08);
-      }
-      if (this.jetAirflowGain) {
-        this.setTarget(this.jetAirflowGain.gain, 0.025 + speedNorm * 0.085 + bankFactor * 0.03, now, 0.08);
+      if (this.jetRoarGain) {
+        this.setTarget(this.jetRoarGain.gain, roarGain, now, 0.09);
       }
 
-      // Resonant thrust / afterburner rumble (55-110 Hz)
-      const rumbleFreq = 55 + throttle * 35 + (params.afterburner ? 20 : 0);
-      const rumbleGain = params.afterburner
-        ? 0.22 + (throttle - 0.85) * 0.4
-        : Math.max(0, (throttle - 0.45) * 0.16);
-      if (this.jetRumbleOsc) {
-        this.setTarget(this.jetRumbleOsc.frequency, rumbleFreq, now, 0.06);
-      }
+      // 2. Deep Low-End Thrust Rumble (brown noise 68-140 Hz + pure sine sub 46-90 Hz)
+      const rumbleCutoff = clamp(68 + throttle * 42 + (params.afterburner ? 30 : 0), 68, 140);
+      const rumbleGain = clamp(0.18 + throttle * 0.16, 0.18, 0.34);
+      const subFreq = clamp(46 + throttle * 28 + (params.afterburner ? 16 : 0), 46, 90);
+      const subGain = clamp(0.04 + throttle * 0.06, 0.04, 0.10);
       if (this.jetRumbleFilter) {
-        this.setTarget(this.jetRumbleFilter.frequency, params.afterburner ? 260 : 160, now, 0.08);
+        this.setTarget(this.jetRumbleFilter.frequency, rumbleCutoff, now, 0.08);
       }
       if (this.jetRumbleGain) {
-        this.setTarget(this.jetRumbleGain.gain, clamp(rumbleGain, 0, 0.28), now, 0.08);
+        this.setTarget(this.jetRumbleGain.gain, rumbleGain, now, 0.08);
+      }
+      if (this.jetSubOsc) {
+        this.setTarget(this.jetSubOsc.frequency, subFreq, now, 0.08);
+      }
+      if (this.jetSubGain) {
+        this.setTarget(this.jetSubGain.gain, subGain, now, 0.08);
+      }
+
+      // 3. Gentle Airflow / Canopy Wind (pink noise 380-860 Hz)
+      const windFreq = clamp(380 + speedNorm * 320 + bankFactor * 120, 380, 860);
+      const windGain = clamp(0.02 + speedNorm * 0.055, 0.02, 0.105);
+      if (this.jetWindFilter) {
+        this.setTarget(this.jetWindFilter.frequency, windFreq, now, 0.1);
+      }
+      if (this.jetWindGain) {
+        this.setTarget(this.jetWindGain.gain, windGain, now, 0.1);
+      }
+
+      // 4. Subtle Distant Sine-Only Turbine Hum (145-290 Hz, LP 360 Hz, gain <= 0.024)
+      const turbineFreq = clamp(145 + throttle * 110 + speedNorm * 20, 145, 290);
+      const turbineGain = clamp(0.008 + throttle * 0.016, 0.008, 0.024);
+      if (this.jetTurbineOsc) {
+        this.setTarget(this.jetTurbineOsc.frequency, turbineFreq, now, 0.09);
+      }
+      if (this.jetTurbineGain) {
+        this.setTarget(this.jetTurbineGain.gain, turbineGain, now, 0.09);
+      }
+
+      // 5. Warm Resonant Afterburner Swell (smooth 0.18 s ramp)
+      const abTarget = params.afterburner ? 0.24 : 0;
+      if (this.jetAbGain) {
+        this.setTarget(this.jetAbGain.gain, abTarget, now, 0.18);
       }
     } else {
-      // An-2: Rhythmic radial piston chug (22-48 Hz pulse) + warm 110 Hz harmonic + gentle wind
+      // An-2: Rhythmic radial piston chug (22-48 Hz pulse) + warm harmonic + pink-noise wind
       const pulseHz = 22 + throttle * 20 + speedNorm * 6;
       const baseFreq = 52 + throttle * 24 + speedNorm * 8;
       if (this.propPulseLfo) {
@@ -198,22 +233,23 @@ export class WebAudioEngine implements AudioEngine {
         this.setTarget(this.propModGain.gain, 0.14 + throttle * 0.09, now, 0.08);
       }
       if (this.propWindFilter) {
-        this.setTarget(this.propWindFilter.frequency, 380 + speedNorm * 450 + bankFactor * 160, now, 0.1);
+        this.setTarget(this.propWindFilter.frequency, 360 + speedNorm * 420 + bankFactor * 140, now, 0.1);
       }
       if (this.propWindGain) {
         this.setTarget(this.propWindGain.gain, 0.015 + speedNorm * 0.045, now, 0.1);
       }
     }
 
-    // Surface-skim high-pass wind-rush boost smoothly ramping from agl = 25 m -> 2 m
+    // Smooth pink-noise surface-skim aerodynamic whoosh (520-1050 Hz BP, max gain 0.11)
     const skimNorm = clamp((25 - agl) / 23, 0, 1);
-    const surfaceBright = this.getSkimCutoff(params.surface);
+    const surfaceBase = this.getSkimCutoff(params.surface);
     if (this.skimFilter) {
-      this.setTarget(this.skimFilter.frequency, surfaceBright + speedNorm * 350, now, 0.07);
+      const skimFreq = clamp(surfaceBase + speedNorm * 200, 520, 1050);
+      this.setTarget(this.skimFilter.frequency, skimFreq, now, 0.08);
     }
     if (this.skimGain) {
-      const targetSkimGain = skimNorm * skimNorm * (0.11 + speedNorm * 0.07);
-      this.setTarget(this.skimGain.gain, targetSkimGain, now, 0.07);
+      const targetSkimGain = clamp(skimNorm * skimNorm * (0.075 + speedNorm * 0.03), 0, 0.11);
+      this.setTarget(this.skimGain.gain, targetSkimGain, now, 0.08);
     }
   }
 
@@ -290,17 +326,17 @@ export class WebAudioEngine implements AudioEngine {
       osc.start(now);
       osc.stop(now + 0.45);
 
-      // Brief muted impact puff (filtered noise)
-      const puffBuffer = this.createNoiseBuffer(ctx, 0.3);
+      // Brief muted impact puff (warm brown noise)
+      const puffBuffer = this.createBrownNoiseBuffer(ctx, 0.3);
       const puff = ctx.createBufferSource();
       puff.buffer = puffBuffer;
       const puffFilter = ctx.createBiquadFilter();
       puffFilter.type = 'lowpass';
-      puffFilter.frequency.setValueAtTime(380, now);
-      puffFilter.frequency.exponentialRampToValueAtTime(95, now + 0.28);
+      puffFilter.frequency.setValueAtTime(320, now);
+      puffFilter.frequency.exponentialRampToValueAtTime(85, now + 0.28);
 
       const puffGain = ctx.createGain();
-      puffGain.gain.setValueAtTime(0.16, now);
+      puffGain.gain.setValueAtTime(0.18, now);
       puffGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
 
       puff.connect(puffFilter);
@@ -361,15 +397,18 @@ export class WebAudioEngine implements AudioEngine {
     }
     this.oscillators = [];
 
-    if (this.noiseSource) {
-      try {
-        this.noiseSource.stop();
-        this.noiseSource.disconnect();
-      } catch {
-        // Already stopped.
+    for (const src of [this.pinkNoiseSource, this.brownNoiseSource]) {
+      if (src) {
+        try {
+          src.stop();
+          src.disconnect();
+        } catch {
+          // Already stopped.
+        }
       }
-      this.noiseSource = null;
     }
+    this.pinkNoiseSource = null;
+    this.brownNoiseSource = null;
 
     if (this.ctx) {
       try {
@@ -401,76 +440,136 @@ export class WebAudioEngine implements AudioEngine {
       flightBus.connect(master);
       this.flightBusGain = flightBus;
 
-      // Shared looping white noise buffer (2 seconds)
-      const noiseBuf = this.createNoiseBuffer(ctx, 2.0);
-      const noiseSrc = ctx.createBufferSource();
-      noiseSrc.buffer = noiseBuf;
-      noiseSrc.loop = true;
-      this.noiseSource = noiseSrc;
+      // Two deterministic 3.0 s noise buffers: silky pink (-3 dB/oct) & deep brown (-6 dB/oct)
+      const pinkBuf = this.createPinkNoiseBuffer(ctx, 3.0);
+      const pinkSrc = ctx.createBufferSource();
+      pinkSrc.buffer = pinkBuf;
+      pinkSrc.loop = true;
+      this.pinkNoiseSource = pinkSrc;
 
-      // ---- MiG-29 Jet Graph ----
+      const brownBuf = this.createBrownNoiseBuffer(ctx, 3.0);
+      const brownSrc = ctx.createBufferSource();
+      brownSrc.buffer = brownBuf;
+      brownSrc.loop = true;
+      this.brownNoiseSource = brownSrc;
+
+      // ---- MiG-29 Relaxing Warm Broadband Jet Graph ----
       const jetBus = ctx.createGain();
       jetBus.gain.setValueAtTime(this.profile === 'mig29' ? 1 : 0, now);
-      jetBus.connect(flightBus);
+
+      // Master warmth low-pass shelf rolls off any harsh air/hiss above 3.8 kHz
+      const jetWarmthFilter = ctx.createBiquadFilter();
+      jetWarmthFilter.type = 'lowpass';
+      jetWarmthFilter.frequency.setValueAtTime(3800, now);
+      jetWarmthFilter.Q.setValueAtTime(0.5, now);
+
+      jetBus.connect(jetWarmthFilter);
+      jetWarmthFilter.connect(flightBus);
       this.jetBusGain = jetBus;
 
-      const jetTurbineOsc = ctx.createOscillator();
-      jetTurbineOsc.type = 'sawtooth';
-      jetTurbineOsc.frequency.setValueAtTime(195, now);
+      // Layer 1: Broadband Jet Roar (pink noise -> 160-520 Hz BP -> 560-820 Hz LP)
+      const jetRoarBandpass = ctx.createBiquadFilter();
+      jetRoarBandpass.type = 'bandpass';
+      jetRoarBandpass.frequency.setValueAtTime(320, now);
+      jetRoarBandpass.Q.setValueAtTime(0.62, now);
 
-      const jetTurbineHarmOsc = ctx.createOscillator();
-      jetTurbineHarmOsc.type = 'triangle';
-      jetTurbineHarmOsc.frequency.setValueAtTime(392, now);
+      const jetRoarLowpass = ctx.createBiquadFilter();
+      jetRoarLowpass.type = 'lowpass';
+      jetRoarLowpass.frequency.setValueAtTime(690, now);
+      jetRoarLowpass.Q.setValueAtTime(0.5, now);
 
-      const jetTurbineFilter = ctx.createBiquadFilter();
-      jetTurbineFilter.type = 'bandpass';
-      jetTurbineFilter.frequency.setValueAtTime(850, now);
-      jetTurbineFilter.Q.setValueAtTime(1.4, now);
+      const jetRoarGain = ctx.createGain();
+      jetRoarGain.gain.setValueAtTime(0.21, now);
 
-      const jetTurbineGain = ctx.createGain();
-      jetTurbineGain.gain.setValueAtTime(0.11, now);
+      pinkSrc.connect(jetRoarBandpass);
+      jetRoarBandpass.connect(jetRoarLowpass);
+      jetRoarLowpass.connect(jetRoarGain);
+      jetRoarGain.connect(jetBus);
 
-      jetTurbineOsc.connect(jetTurbineFilter);
-      jetTurbineHarmOsc.connect(jetTurbineFilter);
-      jetTurbineFilter.connect(jetTurbineGain);
-      jetTurbineGain.connect(jetBus);
-
-      const jetAirflowFilter = ctx.createBiquadFilter();
-      jetAirflowFilter.type = 'bandpass';
-      jetAirflowFilter.frequency.setValueAtTime(1600, now);
-      jetAirflowFilter.Q.setValueAtTime(0.9, now);
-
-      const jetAirflowGain = ctx.createGain();
-      jetAirflowGain.gain.setValueAtTime(0.06, now);
-
-      noiseSrc.connect(jetAirflowFilter);
-      jetAirflowFilter.connect(jetAirflowGain);
-      jetAirflowGain.connect(jetBus);
-
-      const jetRumbleOsc = ctx.createOscillator();
-      jetRumbleOsc.type = 'sawtooth';
-      jetRumbleOsc.frequency.setValueAtTime(72, now);
-
+      // Layer 2: Deep Low-End Thrust Rumble (brown noise 68-140 Hz + pure sine sub 46-90 Hz)
       const jetRumbleFilter = ctx.createBiquadFilter();
       jetRumbleFilter.type = 'lowpass';
-      jetRumbleFilter.frequency.setValueAtTime(180, now);
+      jetRumbleFilter.frequency.setValueAtTime(90, now);
+      jetRumbleFilter.Q.setValueAtTime(0.75, now);
 
       const jetRumbleGain = ctx.createGain();
-      jetRumbleGain.gain.setValueAtTime(0.05, now);
+      jetRumbleGain.gain.setValueAtTime(0.26, now);
 
-      jetRumbleOsc.connect(jetRumbleFilter);
+      brownSrc.connect(jetRumbleFilter);
       jetRumbleFilter.connect(jetRumbleGain);
       jetRumbleGain.connect(jetBus);
 
-      this.jetTurbineOsc = jetTurbineOsc;
-      this.jetTurbineHarmOsc = jetTurbineHarmOsc;
-      this.jetTurbineFilter = jetTurbineFilter;
-      this.jetTurbineGain = jetTurbineGain;
-      this.jetAirflowFilter = jetAirflowFilter;
-      this.jetAirflowGain = jetAirflowGain;
-      this.jetRumbleOsc = jetRumbleOsc;
+      const jetSubOsc = ctx.createOscillator();
+      jetSubOsc.type = 'sine';
+      jetSubOsc.frequency.setValueAtTime(60, now);
+
+      const jetSubGain = ctx.createGain();
+      jetSubGain.gain.setValueAtTime(0.07, now);
+
+      jetSubOsc.connect(jetSubGain);
+      jetSubGain.connect(jetBus);
+
+      // Layer 3: Gentle Airflow / Canopy Wind (pink noise 380-860 Hz)
+      const jetWindFilter = ctx.createBiquadFilter();
+      jetWindFilter.type = 'bandpass';
+      jetWindFilter.frequency.setValueAtTime(620, now);
+      jetWindFilter.Q.setValueAtTime(0.55, now);
+
+      const jetWindGain = ctx.createGain();
+      jetWindGain.gain.setValueAtTime(0.055, now);
+
+      pinkSrc.connect(jetWindFilter);
+      jetWindFilter.connect(jetWindGain);
+      jetWindGain.connect(jetBus);
+
+      // Layer 4: Subtle Distant Sine-Only Turbine Hum (never sawtooth, gain <= 0.024)
+      const jetTurbineOsc = ctx.createOscillator();
+      jetTurbineOsc.type = 'sine';
+      jetTurbineOsc.frequency.setValueAtTime(205, now);
+
+      const jetTurbineFilter = ctx.createBiquadFilter();
+      jetTurbineFilter.type = 'lowpass';
+      jetTurbineFilter.frequency.setValueAtTime(360, now);
+      jetTurbineFilter.Q.setValueAtTime(0.5, now);
+
+      const jetTurbineGain = ctx.createGain();
+      jetTurbineGain.gain.setValueAtTime(0.016, now);
+
+      jetTurbineOsc.connect(jetTurbineFilter);
+      jetTurbineFilter.connect(jetTurbineGain);
+      jetTurbineGain.connect(jetBus);
+
+      // Layer 5: Warm Resonant Afterburner Swell (brown noise 110 Hz BP -> 240 Hz LP)
+      const jetAbBandpass = ctx.createBiquadFilter();
+      jetAbBandpass.type = 'bandpass';
+      jetAbBandpass.frequency.setValueAtTime(110, now);
+      jetAbBandpass.Q.setValueAtTime(1.0, now);
+
+      const jetAbLowpass = ctx.createBiquadFilter();
+      jetAbLowpass.type = 'lowpass';
+      jetAbLowpass.frequency.setValueAtTime(240, now);
+      jetAbLowpass.Q.setValueAtTime(0.6, now);
+
+      const jetAbGain = ctx.createGain();
+      jetAbGain.gain.setValueAtTime(0, now);
+
+      brownSrc.connect(jetAbBandpass);
+      jetAbBandpass.connect(jetAbLowpass);
+      jetAbLowpass.connect(jetAbGain);
+      jetAbGain.connect(jetBus);
+
+      this.jetRoarBandpass = jetRoarBandpass;
+      this.jetRoarLowpass = jetRoarLowpass;
+      this.jetRoarGain = jetRoarGain;
       this.jetRumbleFilter = jetRumbleFilter;
       this.jetRumbleGain = jetRumbleGain;
+      this.jetSubOsc = jetSubOsc;
+      this.jetSubGain = jetSubGain;
+      this.jetWindFilter = jetWindFilter;
+      this.jetWindGain = jetWindGain;
+      this.jetTurbineOsc = jetTurbineOsc;
+      this.jetTurbineGain = jetTurbineGain;
+      this.jetAbGain = jetAbGain;
 
       // ---- An-2 Radial Piston Graph ----
       const propBus = ctx.createGain();
@@ -510,15 +609,16 @@ export class WebAudioEngine implements AudioEngine {
       propFilter.connect(propModGain);
       propModGain.connect(propBus);
 
+      // Warm pink-noise slipstream wind for An-2
       const propWindFilter = ctx.createBiquadFilter();
       propWindFilter.type = 'bandpass';
-      propWindFilter.frequency.setValueAtTime(520, now);
-      propWindFilter.Q.setValueAtTime(0.8, now);
+      propWindFilter.frequency.setValueAtTime(480, now);
+      propWindFilter.Q.setValueAtTime(0.7, now);
 
       const propWindGain = ctx.createGain();
       propWindGain.gain.setValueAtTime(0.03, now);
 
-      noiseSrc.connect(propWindFilter);
+      pinkSrc.connect(propWindFilter);
       propWindFilter.connect(propWindGain);
       propWindGain.connect(propBus);
 
@@ -531,27 +631,26 @@ export class WebAudioEngine implements AudioEngine {
       this.propWindFilter = propWindFilter;
       this.propWindGain = propWindGain;
 
-      // ---- Surface Skim Wind-Rush Layer ----
+      // ---- Smooth Pink-Noise Surface Skim Layer (520-1050 Hz BP, max gain 0.11) ----
       const skimFilter = ctx.createBiquadFilter();
-      skimFilter.type = 'highpass';
-      skimFilter.frequency.setValueAtTime(1250, now);
+      skimFilter.type = 'bandpass';
+      skimFilter.frequency.setValueAtTime(680, now);
       skimFilter.Q.setValueAtTime(0.7, now);
 
       const skimGain = ctx.createGain();
       skimGain.gain.setValueAtTime(0, now);
 
-      noiseSrc.connect(skimFilter);
+      pinkSrc.connect(skimFilter);
       skimFilter.connect(skimGain);
       skimGain.connect(flightBus);
 
       this.skimFilter = skimFilter;
       this.skimGain = skimGain;
 
-      // Start all continuous oscillators & looping noise
+      // Start all continuous oscillators & looping pink/brown noise sources
       this.oscillators = [
+        jetSubOsc,
         jetTurbineOsc,
-        jetTurbineHarmOsc,
-        jetRumbleOsc,
         propBaseOsc,
         propHarmOsc,
         propPulseLfo,
@@ -559,7 +658,8 @@ export class WebAudioEngine implements AudioEngine {
       for (const osc of this.oscillators) {
         osc.start(now);
       }
-      noiseSrc.start(now);
+      pinkSrc.start(now);
+      brownSrc.start(now);
 
       this.initialized = true;
     } catch {
@@ -580,29 +680,120 @@ export class WebAudioEngine implements AudioEngine {
   private getSkimCutoff(surface: SurfaceType): number {
     switch (surface) {
       case 'water':
-        return 1450;
+        return 640;
       case 'ice':
       case 'snow':
-        return 1750;
+        return 720;
       case 'sand':
-        return 1150;
+        return 580;
       default:
-        return 1000;
+        return 520;
     }
   }
 
-  private createNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
+  /**
+   * Deterministic -3 dB/oct Paul Kellet 7-pole pink noise buffer with click-free loop seam.
+   */
+  private createPinkNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
     const sampleRate = ctx.sampleRate || 44100;
     const length = Math.max(1, Math.floor(sampleRate * durationSec));
     const buffer = ctx.createBuffer(1, length, sampleRate);
     const data = buffer.getChannelData(0);
-    // Deterministic xorshift32 noise so audio buffer creation is fast and reproducible
+
     let seed = 0x51a7b3c9;
-    for (let i = 0; i < length; i++) {
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    let b3 = 0;
+    let b4 = 0;
+    let b5 = 0;
+    let b6 = 0;
+
+    const nextPink = (): number => {
       seed ^= seed << 13;
       seed ^= seed >>> 17;
       seed ^= seed << 5;
-      data[i] = ((seed >>> 0) / 0xffffffff) * 2 - 1;
+      const white = ((seed >>> 0) / 0xffffffff) * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      const out = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+      b6 = white * 0.115926;
+      return out;
+    };
+
+    // Warm up filter state
+    for (let i = 0; i < 1024; i++) nextPink();
+
+    let peak = 0.0001;
+    for (let i = 0; i < length; i++) {
+      const sample = nextPink();
+      data[i] = sample;
+      const abs = Math.abs(sample);
+      if (abs > peak) peak = abs;
+    }
+
+    // Smooth crossfade at loop seam (512 samples) so looping never clicks
+    const seam = Math.min(512, Math.floor(length / 4));
+    for (let i = 0; i < seam; i++) {
+      const t = i / seam;
+      const tailIdx = length - seam + i;
+      data[tailIdx] = data[tailIdx]! * (1 - t) + data[i]! * t;
+    }
+
+    const scale = 0.85 / peak;
+    for (let i = 0; i < length; i++) {
+      data[i] = clamp(data[i]! * scale, -1, 1);
+    }
+    return buffer;
+  }
+
+  /**
+   * Deterministic -6 dB/oct leaky-integrator brown noise buffer for deep chest rumble.
+   */
+  private createBrownNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
+    const sampleRate = ctx.sampleRate || 44100;
+    const length = Math.max(1, Math.floor(sampleRate * durationSec));
+    const buffer = ctx.createBuffer(1, length, sampleRate);
+    const data = buffer.getChannelData(0);
+
+    let seed = 0x2f6e2b1d;
+    let y = 0;
+
+    const nextBrown = (): number => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      const white = ((seed >>> 0) / 0xffffffff) * 2 - 1;
+      y = 0.985 * y + 0.06 * white;
+      return y;
+    };
+
+    // Warm up integrator state
+    for (let i = 0; i < 1024; i++) nextBrown();
+
+    let peak = 0.0001;
+    for (let i = 0; i < length; i++) {
+      const sample = nextBrown();
+      data[i] = sample;
+      const abs = Math.abs(sample);
+      if (abs > peak) peak = abs;
+    }
+
+    // Smooth crossfade at loop seam (512 samples)
+    const seam = Math.min(512, Math.floor(length / 4));
+    for (let i = 0; i < seam; i++) {
+      const t = i / seam;
+      const tailIdx = length - seam + i;
+      data[tailIdx] = data[tailIdx]! * (1 - t) + data[i]! * t;
+    }
+
+    const scale = 0.85 / peak;
+    for (let i = 0; i < length; i++) {
+      data[i] = clamp(data[i]! * scale, -1, 1);
     }
     return buffer;
   }
