@@ -1,6 +1,6 @@
 export type AircraftId = 'mig29' | 'an2';
 export type BiomeId = 'european-city' | 'siberian-tundra' | 'northern-levant';
-export type PowerMode = 'balanced' | 'eco';
+export type PowerMode = 'quality' | 'balanced' | 'eco';
 export type CameraMode = 'chase' | 'cockpit';
 export type SurfaceType = 'ground' | 'water' | 'ice' | 'sand' | 'snow' | 'structure';
 
@@ -27,6 +27,9 @@ export type GameEvent =
   | { type: 'GOTO_LANDSCAPE' };
 
 export interface Vec3 { x: number; y: number; z: number; }
+
+/** Plain zero-GC quaternion struct (matches THREE.Quaternion layout). */
+export interface Quat { x: number; y: number; z: number; w: number; }
 
 export interface UserSettings {
   powerMode: PowerMode;

@@ -1,6 +1,6 @@
 import type { FlightInput, FlightState } from './aircraft';
 import type {
-  AircraftId, BiomeId, CameraMode, GameEvent, GameState, PowerMode, PowerStats, UserSettings,
+  AircraftId, BiomeId, CameraMode, GameEvent, GameState, PowerMode, PowerStats, Quat, UserSettings, Vec3,
 } from './types';
 
 export type DiscreteAction = 'toggleCamera' | 'toggleMute' | 'togglePause' | 'restart' | 'rewind';
@@ -19,6 +19,10 @@ export interface PowerProfile {
   readonly targetFps: number;
   readonly minFrameIntervalMs: number;
   readonly densityScale: number;
+  /** True in quality mode, false in balanced/eco. */
+  readonly shadowsEnabled: boolean;
+  /** 2048 in quality mode, 0 in balanced/eco. */
+  readonly shadowMapSize: number;
 }
 
 export interface PowerManager {
@@ -35,8 +39,9 @@ export interface PowerManager {
 }
 
 export interface RewindSnapshot {
-  position: { x: number; y: number; z: number };
-  velocity: { x: number; y: number; z: number };
+  position: Vec3;
+  velocity: Vec3;
+  quaternion: Quat;
   yaw: number;
   pitch: number;
   roll: number;
@@ -80,6 +85,7 @@ export interface LowHorizonDebugAPI {
   teleportToCrash(): void;
   setPowerMode(mode: PowerMode): void;
   setCameraMode(mode: CameraMode): void;
+  getCameraUp?(): Vec3;
 }
 
 declare global {
