@@ -2,11 +2,11 @@ import { expect, test } from '@playwright/test';
 
 type BiomeId = 'european-city' | 'siberian-tundra' | 'northern-levant';
 
-// Emulate HiDPI 2.0 display to genuinely prove DPR clamping (<= 1.25 Balanced, <= 1.0 Eco)
+// Emulate HiDPI 2.0 display to genuinely prove DPR clamping (<= 1.5 Quality, <= 1.25 Balanced, <= 1.0 Eco)
 test.use({ deviceScaleFactor: 2 });
 
-test.describe('Low Horizon — Performance & Battery Hygiene', () => {
-  test('WebGL powerPreference low-power and DPR caps (Balanced <= 1.25, Eco <= 1.0)', async ({
+test.describe('Low Horizon v1.1 — 3-Tier Power Modes, Draw Calls & Battery Hygiene', () => {
+  test('Default Quality mode (high-performance, DPR <= 1.5), Balanced (<= 1.25), Eco (<= 1.0)', async ({
     page,
   }) => {
     const consoleErrors: string[] = [];
@@ -37,7 +37,7 @@ test.describe('Low Horizon — Performance & Battery Hygiene', () => {
     await page.goto('/');
     await expect(page.getByTestId('screen-hangar')).toBeVisible();
 
-    const probe = await page.evaluate(() => {
+    const qualityProbe = await page.evaluate(() => {
       const calls =
         (window as unknown as {
           __webglGetContextCalls?: Array<{ type: string; attrs?: { powerPreference?: string } }>;
@@ -52,18 +52,40 @@ test.describe('Low Horizon — Performance & Battery Hygiene', () => {
       };
     });
 
-    expect(probe.rawDpr).toBe(2);
-    expect(probe.calls.length, 'Expected WebGL getContext call').toBeGreaterThan(0);
-    expect(probe.calls[0]?.attrs?.powerPreference).toBe('low-power');
-    expect(probe.stats?.webglPowerPreference).toBe('low-power');
+    expect(qualityProbe.rawDpr).toBe(2);
+    expect(qualityProbe.calls.length, 'Expected WebGL getContext call').toBeGreaterThan(0);
+    expect(qualityProbe.calls[0]?.attrs?.powerPreference).toBe('high-performance');
+    expect(qualityProbe.stats?.webglPowerPreference).toBe('high-performance');
 
-    // Balanced DPR cap <= 1.25 (on 2.0 screen, must clamp to 1.25)
-    expect(probe.stats?.mode).toBe('balanced');
-    expect(probe.stats?.dpr).toBeLessThanOrEqual(1.25);
-    expect(probe.stats?.dpr).toBeCloseTo(1.25, 2);
-    expect(probe.canvasWidth).toBeLessThanOrEqual(Math.ceil(probe.canvasClientWidth * 1.25) + 1);
+    // Default Quality DPR cap <= 1.5 (on 2.0 screen, must clamp to 1.5)
+    expect(qualityProbe.stats?.mode).toBe('quality');
+    expect(qualityProbe.stats?.targetFps).toBe(60);
+    expect(qualityProbe.stats?.dpr).toBeLessThanOrEqual(1.5);
+    expect(qualityProbe.stats?.dpr).toBeCloseTo(1.5, 2);
+    expect(qualityProbe.canvasWidth).toBeLessThanOrEqual(
+      Math.ceil(qualityProbe.canvasClientWidth * 1.5) + 1,
+    );
 
-    // Switch to Eco Mode -> DPR cap <= 1.0
+    // Switch to Balanced Mode -> DPR cap <= 1.25
+    await page.evaluate(() => window.__lowHorizon?.setPowerMode('balanced'));
+    const balProbe = await page.evaluate(() => {
+      const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
+      return {
+        canvasWidth: canvas?.width ?? 0,
+        canvasClientWidth: canvas?.clientWidth ?? 0,
+        stats: window.__lowHorizon?.getPowerStats(),
+      };
+    });
+
+    expect(balProbe.stats?.mode).toBe('balanced');
+    expect(balProbe.stats?.targetFps).toBe(60);
+    expect(balProbe.stats?.dpr).toBeLessThanOrEqual(1.25);
+    expect(balProbe.stats?.dpr).toBeCloseTo(1.25, 2);
+    expect(balProbe.canvasWidth).toBeLessThanOrEqual(
+      Math.ceil(balProbe.canvasClientWidth * 1.25) + 1,
+    );
+
+    // Switch to Eco Mode -> DPR cap <= 1.0, 30 FPS target
     await page.evaluate(() => window.__lowHorizon?.setPowerMode('eco'));
     const ecoProbe = await page.evaluate(() => {
       const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
@@ -81,16 +103,17 @@ test.describe('Low Horizon — Performance & Battery Hygiene', () => {
     expect(ecoProbe.canvasWidth).toBeLessThanOrEqual(ecoProbe.canvasClientWidth + 1);
 
     console.log(
-      `[PERF] DPR & PowerPref: rawDpr=${probe.rawDpr}, balancedDpr=${probe.stats?.dpr}, ecoDpr=${ecoProbe.stats?.dpr}, powerPref=${probe.calls[0]?.attrs?.powerPreference}`,
+      `[PERF] 3-Tier DPR & PowerPref: rawDpr=${qualityProbe.rawDpr}, qualityDpr=${qualityProbe.stats?.dpr}, balancedDpr=${balProbe.stats?.dpr}, ecoDpr=${ecoProbe.stats?.dpr}, powerPref=${qualityProbe.calls[0]?.attrs?.powerPreference}`,
     );
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 
-  test('Draw calls <= 120 across all 3 landscapes (Balanced & Eco density reduction)', async ({
+  test('Draw calls & triangle density across all 3 landscapes (Quality <= 220 w/ shadows, Balanced/Eco <= 120)', async ({
     page,
   }) => {
+    test.setTimeout(180_000);
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
     page.on('console', (m) => {
@@ -103,11 +126,18 @@ test.describe('Low Horizon — Performance & Battery Hygiene', () => {
     const biomes: BiomeId[] = ['european-city', 'siberian-tundra', 'northern-levant'];
     const report: Record<
       string,
-      { balancedCalls: number; balancedTris: number; ecoCalls: number; ecoTris: number }
+      {
+        qualityCalls: number;
+        qualityTris: number;
+        balancedCalls: number;
+        balancedTris: number;
+        ecoCalls: number;
+        ecoTris: number;
+      }
     > = {};
 
     for (const biome of biomes) {
-      await page.evaluate(() => window.__lowHorizon?.setPowerMode('balanced'));
+      await page.evaluate(() => window.__lowHorizon?.setPowerMode('quality'));
       await page.getByTestId('aircraft-card-mig29').click();
       await page.getByTestId('btn-confirm-aircraft').click();
       await page.getByTestId(`biome-card-${biome}`).click();
@@ -117,46 +147,67 @@ test.describe('Low Horizon — Performance & Battery Hygiene', () => {
         .poll(() => page.evaluate(() => window.__lowHorizon?.getState()))
         .toBe('FLYING');
 
-      // Wait several frames in Balanced mode
-      const startTicks = await page.evaluate(
+      // 1. Quality mode (shadows enabled, 100% scenic density)
+      const qStart = await page.evaluate(
         () => window.__lowHorizon?.getPowerStats().rafTicks ?? 0,
       );
       await expect
-        .poll(() => page.evaluate(() => window.__lowHorizon?.getPowerStats().rafTicks ?? 0))
-        .toBeGreaterThanOrEqual(startTicks + 8);
+        .poll(() => page.evaluate(() => window.__lowHorizon?.getPowerStats().rafTicks ?? 0), {
+          timeout: 20_000,
+        })
+        .toBeGreaterThanOrEqual(qStart + 8);
 
+      // Pause at this exact scenic camera pose for apples-to-apples 3-tier comparison
+      await page.keyboard.press('KeyP');
+      await expect(page.getByTestId('modal-pause')).toBeVisible();
+
+      const qualStats = await page.evaluate(() => window.__lowHorizon?.getPowerStats());
+      expect(qualStats?.mode).toBe('quality');
+      expect(qualStats?.drawCalls ?? 0).toBeGreaterThan(0);
+      expect(qualStats?.drawCalls ?? 999, `${biome} quality drawCalls`).toBeLessThanOrEqual(220);
+
+      // 2. Balanced mode (shadows disabled, 55% scenic density)
+      await page.evaluate(() => window.__lowHorizon?.setPowerMode('balanced'));
       const balStats = await page.evaluate(() => window.__lowHorizon?.getPowerStats());
+      expect(balStats?.mode).toBe('balanced');
       expect(balStats?.drawCalls ?? 0).toBeGreaterThan(0);
       expect(balStats?.drawCalls ?? 999, `${biome} balanced drawCalls`).toBeLessThanOrEqual(120);
+      expect(
+        balStats?.drawCalls ?? 999,
+        `${biome} Balanced draw calls must not exceed Quality`,
+      ).toBeLessThanOrEqual(qualStats!.drawCalls);
+      expect(
+        balStats?.triangles ?? Infinity,
+        `${biome} Balanced density (55%) must reduce triangles vs Quality`,
+      ).toBeLessThan(qualStats!.triangles);
 
-      // Switch to Eco mode -> decorative density drops to 60%, triangles drop, draw calls stay <= 120
+      // 3. Eco mode (shadows disabled, 30% scenic density, 30 FPS cap)
       await page.evaluate(() => window.__lowHorizon?.setPowerMode('eco'));
-      const ecoStart = await page.evaluate(
-        () => window.__lowHorizon?.getPowerStats().rafTicks ?? 0,
-      );
-      await expect
-        .poll(() => page.evaluate(() => window.__lowHorizon?.getPowerStats().rafTicks ?? 0))
-        .toBeGreaterThanOrEqual(ecoStart + 6);
-
       const ecoStats = await page.evaluate(() => window.__lowHorizon?.getPowerStats());
+      expect(ecoStats?.mode).toBe('eco');
       expect(ecoStats?.drawCalls ?? 0).toBeGreaterThan(0);
       expect(ecoStats?.drawCalls ?? 999, `${biome} eco drawCalls`).toBeLessThanOrEqual(120);
       expect(ecoStats?.dpr ?? 9).toBeLessThanOrEqual(1.0);
+      expect(
+        ecoStats?.triangles ?? Infinity,
+        `${biome} Eco density (30%) must reduce triangles vs Balanced`,
+      ).toBeLessThan(balStats!.triangles);
 
       report[biome] = {
+        qualityCalls: qualStats!.drawCalls,
+        qualityTris: qualStats!.triangles,
         balancedCalls: balStats!.drawCalls,
         balancedTris: balStats!.triangles,
         ecoCalls: ecoStats!.drawCalls,
         ecoTris: ecoStats!.triangles,
       };
 
-      // Return to hangar
-      await page.keyboard.press('KeyP');
+      // Return to hangar (already paused)
       await page.getByTestId('btn-return-hangar').click();
       await expect(page.getByTestId('screen-hangar')).toBeVisible();
     }
 
-    console.log('[PERF] Draw calls per biome:', JSON.stringify(report));
+    console.log('[PERF] 3-Tier draw calls & triangles per biome:', JSON.stringify(report));
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
@@ -179,9 +230,9 @@ test.describe('Low Horizon — Performance & Battery Hygiene', () => {
       .poll(() => page.evaluate(() => window.__lowHorizon?.getState()))
       .toBe('FLYING');
 
-    // Enable Eco Mode and sample FPS over ~1.4 s
+    // Enable Eco Mode and sample FPS over ~1.6 s
     await page.evaluate(() => window.__lowHorizon?.setPowerMode('eco'));
-    await page.waitForTimeout(1400);
+    await page.waitForTimeout(1600);
 
     const ecoSample = await page.evaluate(() => window.__lowHorizon?.getPowerStats());
     expect(ecoSample?.mode).toBe('eco');
