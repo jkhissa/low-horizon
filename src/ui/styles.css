@@ -185,21 +185,25 @@
 .lh-aircraft-card-top {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
+  align-items: flex-start;
+  gap: 8px;
 }
 
 .lh-aircraft-name {
-  font-size: 18px;
+  display: inline-block;
+  font-size: 17px;
   font-weight: 700;
   color: #fffaf2;
+  white-space: nowrap;
 }
 
 .lh-aircraft-nick {
+  display: inline-block;
   font-size: 12px;
   font-weight: 600;
   color: #e6ae5c;
   margin-left: 6px;
+  white-space: nowrap;
 }
 
 .lh-aircraft-era {

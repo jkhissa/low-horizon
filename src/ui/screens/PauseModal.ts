@@ -52,7 +52,7 @@ export class PauseModal {
     invertRow.innerHTML = `
       <div>
         <div class="lh-setting-name">Invert Pitch</div>
-        <div class="lh-setting-desc">Swap W/↑ and S/↓ elevator direction (default: W/↑ nose down)</div>
+        <div class="lh-setting-desc">Swap W/↑ and S/↓ elevator direction (default: W/↑ nose up)</div>
       </div>
     `;
     this.invertBtn = document.createElement('button');
