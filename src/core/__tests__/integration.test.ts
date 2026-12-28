@@ -5,6 +5,8 @@ import type {
   AircraftId,
   AudioEngine,
   BiomeId,
+  FlightInput,
+  InputManager as IInputManager,
   PowerProfile,
   UIController,
 } from '../../contracts';
@@ -97,19 +99,27 @@ describe('GameApp full integration across all 6 aircraft x biome combos', () => 
         expect(app.getState()).toBe('FLYING');
         expect(app.getFlightState()!.position.z).toBeLessThan(initialZ - 50);
 
-        // Toggle Eco mode and cockpit camera cleanly
+        // Default Quality mode
+        expect(app.getPowerStats().mode).toBe('quality');
+        expect(app.getPowerStats().dpr).toBeLessThanOrEqual(1.5);
+
+        // Toggle Balanced -> Eco modes and cockpit camera cleanly
+        app.setPowerMode('balanced');
+        expect(app.getPowerStats().dpr).toBeLessThanOrEqual(1.25);
         app.setPowerMode('eco');
         expect(app.getPowerStats().dpr).toBeLessThanOrEqual(1.0);
         app.setCameraMode('cockpit');
         expect(app.getSettings().cameraMode).toBe('cockpit');
         app.stepFrame(1 / 60, 4000);
 
-        // Crash and rewind cleanly
+        // Crash and rewind cleanly to upright safe climb
         app.teleportToCrash();
         expect(app.getState()).toBe('CRASHED');
         app.rewindFlight();
         expect(app.getState()).toBe('FLYING');
         expect(app.getFlightState()!.agl).toBeGreaterThanOrEqual(24.9);
+        expect(app.getFlightState()!.roll).toBe(0);
+        expect(app.getFlightState()!.pitch).toBeGreaterThanOrEqual(0.06);
 
         // Arrive at Point B beacon
         app.teleportToBeacon();
@@ -119,4 +129,61 @@ describe('GameApp full integration across all 6 aircraft x biome combos', () => 
       });
     }
   }
+
+  it('executes a full 360-degree barrel roll end-to-end with roll-safe chase camera and GTA input', () => {
+    const renderer = createHeadlessRenderer();
+    let heldRoll = 1;
+    const mockInput: IInputManager = {
+      attach: vi.fn(),
+      detach: vi.fn(),
+      sampleFlightInput(_invertPitch: boolean, out: FlightInput) {
+        out.pitch = 0;
+        out.roll = heldRoll;
+        out.yaw = 0;
+        out.throttleDelta = 0;
+        return out;
+      },
+      onAction: () => () => {},
+      resetKeys: vi.fn(),
+    };
+
+    const app = new GameApp({
+      canvas: {} as HTMLCanvasElement,
+      uiContainer: {} as HTMLElement,
+      aircraftFactory: createAircraftFactory(),
+      worldFactory: createWorldFactory(),
+      audioEngine: createNoopAudio(),
+      uiController: createNoopUI(),
+      rendererHost: renderer,
+      powerManager: new PowerManager('quality', null),
+      inputManager: mockInput,
+      entityManager: new EntityManager(),
+      enableWindowDebugHook: false,
+    });
+
+    app.selectAircraft('mig29');
+    app.confirmAircraft();
+    app.selectBiome('european-city');
+    app.launchFlight();
+
+    let crossedInverted = false;
+    let minCameraUpY = 1;
+    for (let i = 0; i < 120; i++) {
+      app.stepFrame(1 / 60, i * (1000 / 60));
+      const fs = app.getFlightState()!;
+      if (Math.abs(fs.roll) > Math.PI * 0.75) {
+        crossedInverted = true;
+      }
+      minCameraUpY = Math.min(minCameraUpY, renderer.camera.up.y);
+      expect(Number.isFinite(fs.quaternion.w)).toBe(true);
+      expect(Number.isFinite(renderer.camera.up.y)).toBe(true);
+    }
+
+    heldRoll = 0;
+    expect(crossedInverted).toBe(true);
+    expect(minCameraUpY).toBeGreaterThan(0.8);
+    expect(renderer.updateShadowAnchor).toHaveBeenCalled();
+
+    app.dispose();
+  });
 });
