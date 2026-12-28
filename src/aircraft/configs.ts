@@ -6,7 +6,7 @@ export const MIG29_CONFIG: AircraftConfig = {
   nickname: 'Fulcrum',
   eraTag: 'Late Cold War · 1983',
   moodSummary:
-    'Fast, sweeping jet energy with twin afterburners, crisp roll response, and a 1980s Soviet green vector HUD.',
+    'Fast, sweeping jet energy with twin afterburners, crisp 360° aerobatic roll authority, and a 1980s Soviet green vector HUD.',
   hudStyle: 'vector-soviet',
   audioProfile: 'jet',
   // Speeds in m/s (1:1 world scale; HUD displays speed * 3.6 km/h)
@@ -16,16 +16,19 @@ export const MIG29_CONFIG: AircraftConfig = {
   afterburnerSpeed: 122,
   hasAfterburner: true,
   defaultThrottle: 0.50,
-  // Aerodynamics & attitude coupling
+  // Aerodynamics & 3D aerobatic attitude coupling
   thrustAccel: 1.35,
   dragDecel: 0.95,
   climbSpeedFactor: 0.45,
   maxPitchRad: 0.65,
-  pitchRate: 1.65,
+  pitchRate: 1.95,
   pitchReturnRate: 0.75,
   maxRollRad: 1.18,
-  rollRate: 3.10,
+  rollRate: 3.60, // ~1.75 s full 360 deg barrel roll
   rollReturnRate: 0.85,
+  yawRate: 0.85,
+  uprightAssistMaxRollRad: 0.4363, // 25 deg
+  uprightAssistMaxPitchRad: 0.349, // 20 deg
   turnFactor: 1.15,
   maxTanBank: 2.0,
   stallNoseDropRate: 0.55,
@@ -44,7 +47,7 @@ export const AN2_CONFIG: AircraftConfig = {
   nickname: 'Kukuruznik',
   eraTag: 'Soviet Utility · 1947',
   moodSummary:
-    'Ultra-slow, forgiving radial biplane with a tight turning radius and warm bakelite analog dials.',
+    'Ultra-slow, forgiving radial biplane with a tight turning radius, generous rudder authority, and warm bakelite analog dials.',
   hudStyle: 'analog-dials',
   audioProfile: 'prop',
   // Speeds in m/s (An-2 cruise = 40.0% of MiG-29 cruise)
@@ -54,16 +57,19 @@ export const AN2_CONFIG: AircraftConfig = {
   afterburnerSpeed: 42,
   hasAfterburner: false,
   defaultThrottle: 0.58,
-  // Aerodynamics & attitude coupling
+  // Aerodynamics & 3D aerobatic attitude coupling
   thrustAccel: 1.10,
   dragDecel: 1.25,
   climbSpeedFactor: 0.35,
   maxPitchRad: 0.50,
-  pitchRate: 1.30,
+  pitchRate: 1.45,
   pitchReturnRate: 1.35,
   maxRollRad: 0.82,
-  rollRate: 2.05,
+  rollRate: 2.25, // ~2.8 s stately barrel roll
   rollReturnRate: 1.75,
+  yawRate: 1.05, // generous rudder authority
+  uprightAssistMaxRollRad: 0.4363, // 25 deg
+  uprightAssistMaxPitchRad: 0.349, // 20 deg
   turnFactor: 1.45,
   maxTanBank: 1.2,
   stallNoseDropRate: 0.35,
