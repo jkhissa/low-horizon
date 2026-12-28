@@ -1,0 +1,887 @@
+/* Low Horizon — Lightweight, crisp DOM/SVG UI styles (1280×720 → 2560×1440) */
+
+#ui-root {
+  pointer-events: none;
+  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  color: #f4efe6;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+  z-index: 10;
+}
+
+#ui-root * {
+  box-sizing: border-box;
+}
+
+.lh-screen {
+  position: absolute;
+  inset: 0;
+  display: none;
+  pointer-events: none;
+}
+
+.lh-screen.is-active {
+  display: flex;
+}
+
+.lh-interactive {
+  pointer-events: auto;
+}
+
+.lh-hidden {
+  display: none !important;
+}
+
+/* ---------------- Typography & Shared Controls ---------------- */
+
+.lh-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: rgba(244, 239, 230, 0.72);
+}
+
+.lh-title {
+  margin: 4px 0 0;
+  font-size: clamp(24px, 2.5vw, 36px);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #fbf7f0;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45);
+}
+
+.lh-subtitle {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: rgba(244, 239, 230, 0.78);
+}
+
+.lh-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(18, 22, 30, 0.78);
+  color: #f8f4ec;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 11px 20px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.lh-btn:hover {
+  background: rgba(34, 41, 56, 0.92);
+  border-color: rgba(255, 255, 255, 0.44);
+}
+
+.lh-btn:active {
+  transform: translateY(1px);
+}
+
+.lh-btn-primary {
+  background: linear-gradient(135deg, #d89b4b, #c07436);
+  border-color: #f2c47d;
+  color: #161411;
+  font-weight: 700;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.lh-btn-primary:hover {
+  background: linear-gradient(135deg, #e5ab5d, #ce8242);
+  border-color: #ffe0aa;
+}
+
+.lh-btn-ghost {
+  background: rgba(14, 18, 24, 0.56);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: rgba(244, 239, 230, 0.9);
+}
+
+.lh-btn-sm {
+  padding: 6px 12px;
+  font-size: 11px;
+  letter-spacing: 0.09em;
+}
+
+.lh-panel {
+  background: rgba(14, 18, 25, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 10px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+}
+
+/* ---------------- Hangar Screen ---------------- */
+
+.lh-hangar {
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 28px 36px 28px;
+  background: radial-gradient(circle at 50% 44%, transparent 32%, rgba(10, 14, 20, 0.58) 100%);
+}
+
+.lh-hangar-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.lh-hangar-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(14, 18, 25, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(244, 239, 230, 0.82);
+}
+
+.lh-hangar-bottom {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.lh-aircraft-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(270px, 340px));
+  gap: 14px;
+}
+
+.lh-aircraft-card {
+  text-align: left;
+  padding: 16px 18px;
+  border-radius: 10px;
+  background: rgba(14, 18, 25, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f4efe6;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.lh-aircraft-card:hover {
+  background: rgba(22, 28, 39, 0.88);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.lh-aircraft-card.is-selected {
+  background: rgba(22, 28, 38, 0.92);
+  border-color: #e6ae5c;
+  box-shadow: 0 0 0 1px rgba(230, 174, 92, 0.45), 0 12px 28px rgba(0, 0, 0, 0.45);
+}
+
+.lh-aircraft-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.lh-aircraft-name {
+  font-size: 18px;
+  font-weight: 700;
+  color: #fffaf2;
+}
+
+.lh-aircraft-nick {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e6ae5c;
+  margin-left: 6px;
+}
+
+.lh-aircraft-era {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+  color: rgba(244, 239, 230, 0.82);
+  white-space: nowrap;
+}
+
+.lh-aircraft-mood {
+  margin: 8px 0 12px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: rgba(244, 239, 230, 0.78);
+}
+
+.lh-spec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lh-spec-row {
+  display: grid;
+  grid-template-columns: 78px 1fr 56px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: rgba(244, 239, 230, 0.76);
+}
+
+.lh-spec-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.lh-spec-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #86c7a8, #e6ae5c);
+}
+
+.lh-spec-val {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #f9f3e8;
+  font-weight: 600;
+}
+
+.lh-hangar-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.lh-controls-hint {
+  font-size: 11.5px;
+  color: rgba(244, 239, 230, 0.72);
+  text-align: right;
+}
+
+/* ---------------- Landscape Select Screen ---------------- */
+
+.lh-landscape {
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 28px 36px 28px;
+  background: linear-gradient(180deg, rgba(11, 15, 22, 0.82) 0%, rgba(14, 19, 28, 0.74) 55%, rgba(11, 15, 22, 0.88) 100%);
+}
+
+.lh-landscape-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.lh-biome-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  margin: auto 0;
+  max-width: 1240px;
+  width: 100%;
+  align-self: center;
+}
+
+.lh-biome-card {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  padding: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(16, 21, 30, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f4efe6;
+  cursor: pointer;
+  transition: transform 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.lh-biome-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.38);
+}
+
+.lh-biome-card.is-selected {
+  border-color: #e6ae5c;
+  box-shadow: 0 0 0 1px rgba(230, 174, 92, 0.45), 0 16px 36px rgba(0, 0, 0, 0.5);
+}
+
+.lh-biome-art {
+  position: relative;
+  height: 118px;
+  width: 100%;
+  overflow: hidden;
+}
+
+.lh-biome-swatches {
+  position: absolute;
+  bottom: 10px;
+  right: 12px;
+  display: flex;
+  gap: 5px;
+}
+
+.lh-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.lh-biome-body {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+
+.lh-biome-mood {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #e6ae5c;
+}
+
+.lh-biome-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: #fffaf2;
+}
+
+.lh-biome-sub {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: rgba(244, 239, 230, 0.78);
+}
+
+.lh-biome-meta {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  color: rgba(244, 239, 230, 0.72);
+}
+
+.lh-landscape-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+
+.lh-selected-summary {
+  font-size: 13px;
+  color: rgba(244, 239, 230, 0.82);
+}
+
+.lh-selected-summary strong {
+  color: #fff8eb;
+}
+
+/* ---------------- Common Flight HUD Chrome ---------------- */
+
+.lh-hud-layer {
+  position: absolute;
+  inset: 0;
+  display: none;
+  pointer-events: none;
+}
+
+.lh-hud-layer.is-active {
+  display: block;
+}
+
+.lh-hud-topbar-right {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+  z-index: 4;
+}
+
+.lh-hud-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 5px;
+  background: rgba(12, 16, 22, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: rgba(244, 239, 230, 0.88);
+  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.lh-hud-pill:hover {
+  background: rgba(24, 30, 42, 0.82);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.lh-hud-pill.is-eco {
+  border-color: rgba(114, 226, 152, 0.65);
+  color: #9bf2b6;
+}
+
+.lh-hud-pill.is-muted {
+  border-color: rgba(242, 165, 92, 0.6);
+  color: #f7c38a;
+}
+
+.lh-hud-corridor-warn {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 14px;
+  border-radius: 4px;
+  background: rgba(145, 58, 22, 0.72);
+  border: 1px solid rgba(255, 190, 120, 0.75);
+  color: #fff2de;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  z-index: 5;
+}
+
+/* ---------------- MiG-29 1980s Soviet Green Vector HUD ---------------- */
+
+.lh-mig-hud {
+  position: absolute;
+  inset: 0;
+  color: #58ff8a;
+  font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', ui-monospace, monospace;
+  text-shadow: 0 0 8px rgba(88, 255, 138, 0.45);
+  pointer-events: none;
+}
+
+.lh-mig-heading-wrap {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(380px, 36vw);
+  height: 54px;
+}
+
+.lh-mig-center-svg {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(460px, 44vw);
+  height: min(340px, 50vh);
+  overflow: visible;
+}
+
+.lh-mig-readout {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 116px;
+  padding: 8px 12px;
+  border: 1px solid rgba(88, 255, 138, 0.55);
+  background: rgba(6, 20, 12, 0.28);
+  border-radius: 2px;
+}
+
+.lh-mig-readout-left {
+  left: max(28px, 14vw);
+  text-align: right;
+}
+
+.lh-mig-readout-right {
+  right: max(28px, 14vw);
+  text-align: left;
+}
+
+.lh-mig-label {
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  opacity: 0.82;
+}
+
+.lh-mig-value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.lh-mig-unit {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  opacity: 0.85;
+}
+
+.lh-mig-readout-right.is-low-alt {
+  border-color: #ff6e54;
+  color: #ff9c85;
+  text-shadow: 0 0 10px rgba(255, 110, 84, 0.7);
+  animation: lh-low-alt-pulse 0.75s ease-in-out infinite alternate;
+}
+
+@keyframes lh-low-alt-pulse {
+  from {
+    background: rgba(120, 22, 12, 0.28);
+    box-shadow: 0 0 0 rgba(255, 110, 84, 0);
+  }
+  to {
+    background: rgba(180, 38, 20, 0.52);
+    box-shadow: 0 0 18px rgba(255, 110, 84, 0.45);
+  }
+}
+
+.lh-mig-low-warn {
+  margin-top: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.lh-mig-bottom-left {
+  position: absolute;
+  left: 22px;
+  bottom: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  letter-spacing: 0.1em;
+}
+
+.lh-mig-throttle-bar {
+  width: 140px;
+  height: 7px;
+  border: 1px solid rgba(88, 255, 138, 0.65);
+  background: rgba(6, 20, 12, 0.35);
+}
+
+.lh-mig-throttle-fill {
+  height: 100%;
+  background: #58ff8a;
+  transition: width 60ms linear;
+}
+
+.lh-mig-throttle-fill.is-ab {
+  background: #ffae42;
+  box-shadow: 0 0 8px rgba(255, 174, 66, 0.8);
+}
+
+.lh-mig-bottom-right {
+  position: absolute;
+  right: 22px;
+  bottom: 20px;
+  text-align: right;
+  padding: 7px 12px;
+  border: 1px solid rgba(88, 255, 138, 0.45);
+  background: rgba(6, 20, 12, 0.28);
+}
+
+.lh-mig-dist-val {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------- An-2 Warm Cream/Amber Analog Bakelite Dials ---------------- */
+
+.lh-an2-hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  font-family: 'Georgia', 'Times New Roman', serif;
+}
+
+.lh-an2-cluster {
+  position: absolute;
+  left: 22px;
+  bottom: 18px;
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 10px 14px 10px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(46, 34, 24, 0.86), rgba(28, 20, 15, 0.92));
+  border: 2px solid #72553a;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 227, 178, 0.22);
+}
+
+.lh-an2-dial {
+  width: 118px;
+  height: 118px;
+  display: block;
+}
+
+.lh-an2-dial.is-low-alt {
+  filter: drop-shadow(0 0 8px rgba(236, 108, 60, 0.85));
+}
+
+.lh-an2-side-plate {
+  position: absolute;
+  right: 22px;
+  bottom: 18px;
+  min-width: 158px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(46, 34, 24, 0.88), rgba(28, 20, 15, 0.92));
+  border: 2px solid #72553a;
+  color: #f6e7c8;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+
+.lh-an2-plate-label {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #d6b27c;
+}
+
+.lh-an2-plate-dist {
+  margin-top: 2px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 20px;
+  font-weight: 700;
+  color: #fff2d6;
+  font-variant-numeric: tabular-nums;
+}
+
+.lh-an2-plate-sub {
+  margin-top: 6px;
+  display: flex;
+  justify-content: space-between;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+  color: #e4c99a;
+}
+
+.lh-an2-skim-tag {
+  margin-top: 6px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(214, 148, 60, 0.25);
+  border: 1px solid rgba(235, 179, 98, 0.65);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #ffd996;
+  text-align: center;
+}
+
+/* ---------------- Modals & Overlays (Pause / Crash / Arrival) ---------------- */
+
+.lh-overlay {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(10, 14, 20, 0.62);
+  backdrop-filter: blur(5px);
+  pointer-events: auto;
+  z-index: 20;
+}
+
+.lh-overlay.is-active {
+  display: flex;
+}
+
+.lh-overlay-arrival {
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 32px;
+  background: linear-gradient(120deg, rgba(10, 14, 20, 0.08) 40%, rgba(10, 14, 20, 0.68) 100%);
+  backdrop-filter: none;
+}
+
+.lh-modal-card {
+  width: min(560px, 92vw);
+  padding: 26px 28px;
+}
+
+.lh-modal-card-sm {
+  width: min(440px, 90vw);
+  padding: 24px 26px;
+}
+
+.lh-modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 18px;
+}
+
+.lh-modal-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  color: #fffaf2;
+}
+
+.lh-setting-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.lh-setting-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #fbf6ee;
+}
+
+.lh-setting-desc {
+  font-size: 12px;
+  color: rgba(244, 239, 230, 0.68);
+  margin-top: 2px;
+}
+
+.lh-toggle-btn {
+  appearance: none;
+  min-width: 118px;
+  padding: 7px 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f6f0e6;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.lh-toggle-btn.is-on {
+  background: rgba(106, 214, 148, 0.22);
+  border-color: #7ee3a6;
+  color: #b4f7ce;
+}
+
+.lh-controls-grid {
+  margin: 14px 0 18px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 16px;
+  font-size: 12px;
+}
+
+.lh-ctrl-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: rgba(244, 239, 230, 0.78);
+}
+
+.lh-ctrl-key {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #f3c57b;
+}
+
+.lh-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.lh-modal-actions .lh-btn {
+  flex: 1 1 auto;
+  text-align: center;
+}
+
+.lh-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 16px 0 6px;
+}
+
+.lh-stat-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.lh-stat-label {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(244, 239, 230, 0.66);
+}
+
+.lh-stat-value {
+  margin-top: 3px;
+  font-size: 17px;
+  font-weight: 700;
+  color: #fffaf0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Responsive safeguard for 1280×720 lower bound */
+@media (max-width: 1360px) {
+  .lh-hangar,
+  .lh-landscape {
+    padding: 20px 24px;
+  }
+
+  .lh-aircraft-grid {
+    grid-template-columns: repeat(2, minmax(250px, 310px));
+  }
+
+  .lh-mig-readout-left {
+    left: 11vw;
+  }
+
+  .lh-mig-readout-right {
+    right: 11vw;
+  }
+
+  .lh-an2-dial {
+    width: 104px;
+    height: 104px;
+  }
+}
