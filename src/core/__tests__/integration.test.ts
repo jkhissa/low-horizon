@@ -15,16 +15,17 @@ import { PowerManager } from '../PowerManager';
 import type { RendererBackend } from '../RendererHost';
 
 function createHeadlessRenderer(): RendererBackend {
-  let dpr = 1.25;
+  let dpr = 1.5;
   return {
     scene: new THREE.Scene(),
     camera: new THREE.PerspectiveCamera(58, 16 / 9, 0.25, 13000),
-    webglPowerPreference: 'low-power',
+    webglPowerPreference: 'high-performance',
     getDpr: () => dpr,
     applyPowerProfile(profile: PowerProfile) {
       dpr = Math.min(2, profile.maxDpr);
     },
     applyAtmosphere: vi.fn(),
+    updateShadowAnchor: vi.fn(),
     setHangarMode: vi.fn(),
     resize: vi.fn(),
     render: vi.fn(() => ({ drawCalls: 36, triangles: 24000 })),
@@ -74,7 +75,7 @@ describe('GameApp full integration across all 6 aircraft x biome combos', () => 
           audioEngine: createNoopAudio(),
           uiController: createNoopUI(),
           rendererHost: createHeadlessRenderer(),
-          powerManager: new PowerManager('balanced', null),
+          powerManager: new PowerManager('quality', null),
           entityManager: new EntityManager(),
           enableWindowDebugHook: false,
         });

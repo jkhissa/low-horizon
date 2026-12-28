@@ -84,13 +84,21 @@ export class InputManager implements IInputManager {
   }
 
   /**
-   * Owner-approved pitch convention:
-   * Default (invertPitch = false): W / ArrowUp = nose UP (+1), S / ArrowDown = nose DOWN (-1).
-   * Inverted (invertPitch = true): W / ArrowUp = nose DOWN (-1), S / ArrowDown = nose UP (+1).
+   * GTA San Andreas flight control convention (DESIGN_V2 §3.1):
+   * - W / S: Throttle Up (+1) / Throttle Down (-1)
+   * - Shift / ArrowUp & Ctrl / ArrowDown: Pitch Up (+1) / Pitch Down (-1) (flipped if invertPitch)
+   * - A / ArrowLeft & D / ArrowRight: Roll Left (-1) / Roll Right (+1) (360° aerobatics)
+   * - Q / E: Yaw / Rudder Left (-1) / Right (+1)
    */
   public sampleFlightInput(invertPitch: boolean, out: FlightInput): FlightInput {
-    const pitchUpPressed = this.pressed.has('KeyW') || this.pressed.has('ArrowUp');
-    const pitchDownPressed = this.pressed.has('KeyS') || this.pressed.has('ArrowDown');
+    const pitchUpPressed =
+      this.pressed.has('ShiftLeft') ||
+      this.pressed.has('ShiftRight') ||
+      this.pressed.has('ArrowUp');
+    const pitchDownPressed =
+      this.pressed.has('ControlLeft') ||
+      this.pressed.has('ControlRight') ||
+      this.pressed.has('ArrowDown');
     let rawPitch = 0;
     if (pitchUpPressed) rawPitch += 1;
     if (pitchDownPressed) rawPitch -= 1;
@@ -103,14 +111,15 @@ export class InputManager implements IInputManager {
     if (rollLeftPressed) roll -= 1;
     out.roll = roll;
 
-    const throttleUpPressed =
-      this.pressed.has('ShiftLeft') ||
-      this.pressed.has('ShiftRight') ||
-      this.pressed.has('KeyQ');
-    const throttleDownPressed =
-      this.pressed.has('ControlLeft') ||
-      this.pressed.has('ControlRight') ||
-      this.pressed.has('KeyE');
+    const yawRightPressed = this.pressed.has('KeyE');
+    const yawLeftPressed = this.pressed.has('KeyQ');
+    let yaw = 0;
+    if (yawRightPressed) yaw += 1;
+    if (yawLeftPressed) yaw -= 1;
+    out.yaw = yaw;
+
+    const throttleUpPressed = this.pressed.has('KeyW');
+    const throttleDownPressed = this.pressed.has('KeyS');
     let throttleDelta = 0;
     if (throttleUpPressed) throttleDelta += 1;
     if (throttleDownPressed) throttleDelta -= 1;

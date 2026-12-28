@@ -49,6 +49,9 @@ function createMockConfig(id: AircraftId): AircraftConfig {
     maxRollRad: 1.0,
     rollRate: 2.5,
     rollReturnRate: 1.0,
+    yawRate: 0.9,
+    uprightAssistMaxRollRad: 0.4363,
+    uprightAssistMaxPitchRad: 0.349,
     turnFactor: 1.2,
     maxTanBank: 1.5,
     stallNoseDropRate: 0.4,
@@ -71,9 +74,11 @@ function createMockAircraftFactory(): AircraftFactory {
     list: [configs.mig29, configs.an2],
     flightModel: {
       createInitialState(spawnPos, spawnYaw, config): FlightState {
+        const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), spawnYaw);
         return {
           position: { ...spawnPos },
           velocity: { x: 0, y: 0, z: -config.cruiseSpeed },
+          quaternion: { x: q.x, y: q.y, z: q.z, w: q.w },
           yaw: spawnYaw,
           pitch: 0,
           roll: 0,
@@ -86,6 +91,13 @@ function createMockAircraftFactory(): AircraftFactory {
       },
       step(state: FlightState, input: Readonly<FlightInput>, _config: AircraftConfig, dt: number) {
         state.pitch += input.pitch * 0.5 * dt;
+        const q = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(state.pitch, state.yaw, -state.roll, 'YXZ'),
+        );
+        state.quaternion.x = q.x;
+        state.quaternion.y = q.y;
+        state.quaternion.z = q.z;
+        state.quaternion.w = q.w;
         const cosP = Math.cos(state.pitch);
         state.velocity.x = -Math.sin(state.yaw) * cosP * state.speed;
         state.velocity.y = Math.sin(state.pitch) * state.speed;
@@ -193,16 +205,17 @@ function createMockWorldFactory() {
 }
 
 function createMockRenderer(): RendererBackend {
-  let dpr = 1.25;
+  let dpr = 1.5;
   return {
     scene: new THREE.Scene(),
     camera: new THREE.PerspectiveCamera(60, 16 / 9, 0.25, 10000),
-    webglPowerPreference: 'low-power',
+    webglPowerPreference: 'high-performance',
     getDpr: () => dpr,
     applyPowerProfile(profile: PowerProfile) {
       dpr = Math.min(2, profile.maxDpr);
     },
     applyAtmosphere: vi.fn(),
+    updateShadowAnchor: vi.fn(),
     setHangarMode: vi.fn(),
     resize: vi.fn(),
     render: vi.fn(() => ({ drawCalls: 45, triangles: 19000 })),
@@ -266,7 +279,7 @@ describe('GameApp core flow (crash, rewind, arrival, eco, visibility)', () => {
     const audio = createMockAudio();
     const mockUI = createMockUI();
     const renderer = createMockRenderer();
-    const pm = new PowerManager('balanced', null);
+    const pm = new PowerManager('quality', null);
 
     const app = new GameApp({
       canvas: {} as HTMLCanvasElement,
@@ -281,6 +294,8 @@ describe('GameApp core flow (crash, rewind, arrival, eco, visibility)', () => {
     });
 
     expect(app.getState()).toBe('HANGAR');
+    expect(app.getPowerStats().mode).toBe('quality');
+    expect(app.getPowerStats().dpr).toBeLessThanOrEqual(1.5);
     app.selectAircraft('mig29');
     app.confirmAircraft();
     expect(app.getState()).toBe('LANDSCAPE_SELECT');
@@ -292,6 +307,7 @@ describe('GameApp core flow (crash, rewind, arrival, eco, visibility)', () => {
     for (let i = 0; i < 360; i++) {
       app.stepFrame(1 / 60, i * (1000 / 60));
     }
+    expect(renderer.updateShadowAnchor).toHaveBeenCalled();
     const posBeforeCrash = { ...app.getFlightState()!.position };
     expect(posBeforeCrash.z).toBeLessThan(-400);
 
@@ -301,19 +317,32 @@ describe('GameApp core flow (crash, rewind, arrival, eco, visibility)', () => {
     expect(mockUI.getLastCrashReason()).toBe('ground');
     expect(audio.playCrashThud).toHaveBeenCalledTimes(1);
 
-    // Rewind ~5 seconds back with guaranteed safe clearance
+    // Rewind ~5 seconds back with guaranteed safe clearance and upright safe climb quaternion
     app.rewindFlight();
     expect(app.getState()).toBe('FLYING');
     const rewound = app.getFlightState()!;
     expect(rewound.position.z).toBeGreaterThan(posBeforeCrash.z + 300);
     expect(rewound.position.y).toBeGreaterThanOrEqual(35); // surfaceY (10) + 25
-    expect(rewound.pitch).toBeGreaterThanOrEqual(0.04);
+    expect(rewound.pitch).toBeGreaterThanOrEqual(0.06);
+    expect(rewound.roll).toBe(0);
+    const rewoundQuatLen = Math.hypot(
+      rewound.quaternion.x,
+      rewound.quaternion.y,
+      rewound.quaternion.z,
+      rewound.quaternion.w,
+    );
+    expect(rewoundQuatLen).toBeCloseTo(1, 5);
 
-    // Switch to Eco mode and verify DPR & density propagation
+    // Switch through Balanced and Eco modes and verify DPR & density propagation
+    app.setPowerMode('balanced');
+    expect(app.getPowerStats().mode).toBe('balanced');
+    expect(app.getPowerStats().dpr).toBeLessThanOrEqual(1.25);
+    expect(setDensityScaleSpy).toHaveBeenCalledWith(0.55);
+
     app.setPowerMode('eco');
     expect(app.getPowerStats().mode).toBe('eco');
     expect(app.getPowerStats().dpr).toBeLessThanOrEqual(1.0);
-    expect(setDensityScaleSpy).toHaveBeenCalledWith(0.6);
+    expect(setDensityScaleSpy).toHaveBeenCalledWith(0.3);
 
     // Toggle camera mode
     app.setCameraMode('cockpit');

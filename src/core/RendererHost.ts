@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { AtmosphereConfig, PowerProfile } from '../contracts';
+import type { AtmosphereConfig, PowerMode, PowerProfile, Vec3 } from '../contracts';
 
 export interface RenderMetrics {
   drawCalls: number;
@@ -13,11 +13,29 @@ export interface RendererBackend {
   getDpr(): number;
   applyPowerProfile(profile: PowerProfile): void;
   applyAtmosphere(atmosphere: AtmosphereConfig): void;
+  updateShadowAnchor(
+    pos: Readonly<Vec3>,
+    fwd: Readonly<Vec3>,
+    sunDir: Readonly<Vec3>,
+  ): void;
   setHangarMode(active: boolean): void;
   resize(): void;
   render(): Readonly<RenderMetrics>;
   dispose(): void;
 }
+
+const FLIGHT_SHADOW_EXTENT = 280;
+const FLIGHT_SHADOW_NEAR = 40;
+const FLIGHT_SHADOW_FAR = 1150;
+const FLIGHT_SHADOW_FORWARD_LEAD = 130;
+const FLIGHT_SHADOW_SUN_DIST = 440;
+
+const HANGAR_SHADOW_EXTENT = 14;
+const HANGAR_SHADOW_NEAR = 2;
+const HANGAR_SHADOW_FAR = 65;
+
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const FALLBACK_UP = new THREE.Vector3(1, 0, 0);
 
 export class RendererHost implements RendererBackend {
   public readonly scene: THREE.Scene;
@@ -34,14 +52,25 @@ export class RendererHost implements RendererBackend {
   private readonly hangarFog = new THREE.Fog(0x161c26, 26, 72);
   private readonly metrics: RenderMetrics = { drawCalls: 0, triangles: 0 };
 
-  private maxDpr = 1.25;
+  // Zero-GC scratch vectors for texel-snapped follow-sun shadow camera
+  private readonly scratchSunDir = new THREE.Vector3(0.4, 0.5, 0.7).normalize();
+  private readonly scratchLightX = new THREE.Vector3();
+  private readonly scratchLightY = new THREE.Vector3();
+  private readonly scratchCenter = new THREE.Vector3();
+  private readonly scratchSnappedTarget = new THREE.Vector3();
+
+  private maxDpr = 1.5;
   private currentDpr = 1;
+  private shadowsEnabled = false;
+  private shadowMapSize = 2048;
+  private inHangarMode = true;
   private readonly hangarGeometries: THREE.BufferGeometry[] = [];
   private readonly hangarMaterials: THREE.Material[] = [];
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, initialMode: PowerMode = 'quality') {
     this.canvas = canvas;
-    const requestedPowerPref: WebGLPowerPreference = 'low-power';
+    const requestedPowerPref: WebGLPowerPreference =
+      initialMode === 'eco' ? 'low-power' : 'high-performance';
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -52,8 +81,9 @@ export class RendererHost implements RendererBackend {
       depth: true,
     });
     this.renderer.shadowMap.enabled = false;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     const attrs = this.renderer.getContext().getContextAttributes();
@@ -71,8 +101,14 @@ export class RendererHost implements RendererBackend {
     this.camera = new THREE.PerspectiveCamera(58, Math.max(1, width) / Math.max(1, height), 0.25, 13000);
 
     this.sunLight = new THREE.DirectionalLight(0xffe4c4, 1.6);
-    this.sunLight.position.set(180, 220, 160);
+    this.sunLight.position.set(18, 24, 16);
+    this.sunLight.castShadow = false;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.08;
+    this.configureShadowFrustum(FLIGHT_SHADOW_EXTENT, FLIGHT_SHADOW_NEAR, FLIGHT_SHADOW_FAR);
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
     this.hemiLight = new THREE.HemisphereLight(0x8ab4dc, 0x2b313d, 0.9);
     this.scene.add(this.hemiLight);
@@ -88,9 +124,14 @@ export class RendererHost implements RendererBackend {
     group.name = 'HangarStage';
 
     const baseGeo = new THREE.CylinderGeometry(8.6, 9.4, 0.55, 48);
-    const baseMat = new THREE.MeshLambertMaterial({ color: 0x242c38 });
+    const baseMat = new THREE.MeshStandardMaterial({
+      color: 0x242c38,
+      roughness: 0.78,
+      metalness: 0.18,
+    });
     const baseMesh = new THREE.Mesh(baseGeo, baseMat);
     baseMesh.position.set(0, -1.7, 0);
+    baseMesh.receiveShadow = true;
     group.add(baseMesh);
 
     const ringGeo = new THREE.RingGeometry(8.15, 8.55, 48);
@@ -105,12 +146,58 @@ export class RendererHost implements RendererBackend {
     return group;
   }
 
+  private configureShadowFrustum(extent: number, near: number, far: number): void {
+    const shadowCam = this.sunLight.shadow.camera;
+    if (
+      shadowCam.left !== -extent ||
+      shadowCam.right !== extent ||
+      shadowCam.top !== extent ||
+      shadowCam.bottom !== -extent ||
+      shadowCam.near !== near ||
+      shadowCam.far !== far
+    ) {
+      shadowCam.left = -extent;
+      shadowCam.right = extent;
+      shadowCam.top = extent;
+      shadowCam.bottom = -extent;
+      shadowCam.near = near;
+      shadowCam.far = far;
+      shadowCam.updateProjectionMatrix();
+    }
+  }
+
   public getDpr(): number {
     return this.currentDpr;
   }
 
   public applyPowerProfile(profile: PowerProfile): void {
     this.maxDpr = profile.maxDpr;
+    this.shadowsEnabled = profile.shadowsEnabled;
+
+    if (profile.shadowsEnabled && profile.shadowMapSize > 0) {
+      if (this.shadowMapSize !== profile.shadowMapSize) {
+        this.shadowMapSize = profile.shadowMapSize;
+        this.sunLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
+        if (this.sunLight.shadow.map) {
+          this.sunLight.shadow.map.dispose();
+          this.sunLight.shadow.map = null;
+        }
+      }
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.sunLight.castShadow = true;
+      this.renderer.shadowMap.needsUpdate = true;
+    } else {
+      this.renderer.shadowMap.enabled = false;
+      this.sunLight.castShadow = false;
+    }
+
+    if (this.inHangarMode) {
+      this.configureShadowFrustum(HANGAR_SHADOW_EXTENT, HANGAR_SHADOW_NEAR, HANGAR_SHADOW_FAR);
+    } else {
+      this.configureShadowFrustum(FLIGHT_SHADOW_EXTENT, FLIGHT_SHADOW_NEAR, FLIGHT_SHADOW_FAR);
+    }
+
     this.resize();
   }
 
@@ -123,11 +210,18 @@ export class RendererHost implements RendererBackend {
     this.flightFog.far = atmosphere.fogFar;
     this.scene.fog = this.flightFog;
 
-    this.sunLight.position.set(
-      atmosphere.sunDirection.x * 1000,
-      atmosphere.sunDirection.y * 1000,
-      atmosphere.sunDirection.z * 1000,
-    );
+    this.scratchSunDir
+      .set(atmosphere.sunDirection.x, atmosphere.sunDirection.y, atmosphere.sunDirection.z);
+    if (this.scratchSunDir.lengthSq() > 1e-8) {
+      this.scratchSunDir.normalize();
+    } else {
+      this.scratchSunDir.set(0.4, 0.5, 0.7).normalize();
+    }
+
+    this.sunLight.target.position.set(0, 0, 0);
+    this.sunLight.position.copy(this.scratchSunDir).multiplyScalar(FLIGHT_SHADOW_SUN_DIST);
+    this.sunLight.target.updateMatrixWorld();
+
     this.sunLight.color.setHex(atmosphere.sunColorHex);
     this.sunLight.intensity = atmosphere.sunIntensity;
 
@@ -136,18 +230,72 @@ export class RendererHost implements RendererBackend {
     this.hemiLight.intensity = atmosphere.hemiIntensity;
   }
 
+  /**
+   * Centers the directional shadow frustum ahead of the aircraft and snaps the
+   * target to the light-space texel grid (560 / 2048 = 0.273 m) to eliminate shimmer.
+   * Zero per-frame heap allocations.
+   */
+  public updateShadowAnchor(
+    pos: Readonly<Vec3>,
+    fwd: Readonly<Vec3>,
+    sunDir: Readonly<Vec3>,
+  ): void {
+    if (!this.shadowsEnabled || this.inHangarMode) return;
+
+    this.scratchSunDir.set(sunDir.x, sunDir.y, sunDir.z);
+    if (this.scratchSunDir.lengthSq() < 1e-8) {
+      this.scratchSunDir.set(0.4, 0.5, 0.7);
+    }
+    this.scratchSunDir.normalize();
+
+    this.scratchCenter.set(
+      pos.x + fwd.x * FLIGHT_SHADOW_FORWARD_LEAD,
+      pos.y + fwd.y * FLIGHT_SHADOW_FORWARD_LEAD,
+      pos.z + fwd.z * FLIGHT_SHADOW_FORWARD_LEAD,
+    );
+
+    const upRef = Math.abs(this.scratchSunDir.y) > 0.98 ? FALLBACK_UP : WORLD_UP;
+    this.scratchLightX.crossVectors(upRef, this.scratchSunDir).normalize();
+    this.scratchLightY.crossVectors(this.scratchSunDir, this.scratchLightX);
+
+    const texelWorldSize = (FLIGHT_SHADOW_EXTENT * 2) / Math.max(1, this.shadowMapSize);
+    const snappedX =
+      Math.round(this.scratchCenter.dot(this.scratchLightX) / texelWorldSize) * texelWorldSize;
+    const snappedY =
+      Math.round(this.scratchCenter.dot(this.scratchLightY) / texelWorldSize) * texelWorldSize;
+    const depthZ = this.scratchCenter.dot(this.scratchSunDir);
+
+    this.scratchSnappedTarget
+      .set(0, 0, 0)
+      .addScaledVector(this.scratchLightX, snappedX)
+      .addScaledVector(this.scratchLightY, snappedY)
+      .addScaledVector(this.scratchSunDir, depthZ);
+
+    this.sunLight.target.position.copy(this.scratchSnappedTarget);
+    this.sunLight.position
+      .copy(this.scratchSnappedTarget)
+      .addScaledVector(this.scratchSunDir, FLIGHT_SHADOW_SUN_DIST);
+    this.sunLight.target.updateMatrixWorld();
+  }
+
   public setHangarMode(active: boolean): void {
+    this.inHangarMode = active;
     this.hangarGroup.visible = active;
     if (active) {
       this.bgColor.setHex(0x161c26);
       this.scene.background = this.bgColor;
       this.scene.fog = this.hangarFog;
-      this.sunLight.position.set(180, 220, 160);
+      this.configureShadowFrustum(HANGAR_SHADOW_EXTENT, HANGAR_SHADOW_NEAR, HANGAR_SHADOW_FAR);
+      this.sunLight.target.position.set(0, 0, 0);
+      this.sunLight.position.set(18, 24, 16);
+      this.sunLight.target.updateMatrixWorld();
       this.sunLight.color.setHex(0xffe4c4);
       this.sunLight.intensity = 1.65;
       this.hemiLight.color.setHex(0x8cb8e0);
       this.hemiLight.groundColor.setHex(0x28303c);
       this.hemiLight.intensity = 0.95;
+    } else {
+      this.configureShadowFrustum(FLIGHT_SHADOW_EXTENT, FLIGHT_SHADOW_NEAR, FLIGHT_SHADOW_FAR);
     }
   }
 
@@ -189,6 +337,10 @@ export class RendererHost implements RendererBackend {
     }
     this.hangarGeometries.length = 0;
     this.hangarMaterials.length = 0;
+    if (this.sunLight.shadow.map) {
+      this.sunLight.shadow.map.dispose();
+      this.sunLight.shadow.map = null;
+    }
     this.renderer.dispose();
   }
 }
