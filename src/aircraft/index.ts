@@ -10,7 +10,7 @@ export {
   MIG29_CONFIG,
   AN2_CONFIG,
 } from './configs';
-export { ArcadeFlightModel, wrapAngle } from './ArcadeFlightModel';
+export { ArcadeFlightModel, attitudeToQuat, wrapAngle } from './ArcadeFlightModel';
 export { createMig29Visual } from './mig29';
 export { createAn2Visual } from './an2';
 
