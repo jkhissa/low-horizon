@@ -707,7 +707,7 @@ export function createEuropeanCityWorld(): BiomeWorld {
     },
     update(dt: number, flightState: Readonly<FlightState>, _fog: THREE.Fog | null): void {
       sky.followPosition(flightState.position);
-      beaconVisual.update(dt);
+      beaconVisual.update(dt, flightState.position);
       skimFx.update(dt, flightState, query);
     },
     createAmbientEntities(): WorldEntity[] {

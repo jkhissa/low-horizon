@@ -250,4 +250,41 @@ describe('world biomes & draw-call / Eco budgets', () => {
       world.dispose();
     }
   });
+
+  it('uses unlit bright cloud materials and fades beacon vertical pillars during close Arrival orbit', () => {
+    const world = worldFactory.createWorld('european-city');
+    const entities = world.createAmbientEntities();
+
+    try {
+      // Clouds use unlit MeshBasicMaterial so undersides never render dark
+      const cloudEntity = entities.find((e) => e.kind === 'cloud');
+      expect(cloudEntity).toBeDefined();
+      const cloudMesh = cloudEntity!.object3D as THREE.InstancedMesh;
+      expect((cloudMesh.material as THREE.MeshBasicMaterial).isMeshBasicMaterial).toBe(true);
+
+      // Find beacon pillars (outer & inner cylinders inside destination-beacon)
+      const beaconGroup = world.root.getObjectByName('destination-beacon');
+      expect(beaconGroup).toBeDefined();
+      const outerPillar = beaconGroup!.children[0] as THREE.Mesh;
+      const innerPillar = beaconGroup!.children[1] as THREE.Mesh;
+
+      // Far approach (> 400m): pillars clearly visible
+      world.update(1 / 60, makeFlightState(0, 80, world.beacon.position.z + 600, 60), null);
+      expect(outerPillar.visible).toBe(true);
+      expect(innerPillar.visible).toBe(true);
+      expect((outerPillar.material as THREE.MeshBasicMaterial).opacity).toBeGreaterThan(0.12);
+
+      // Inside Arrival orbit (at beacon center): vertical pillars fade out cleanly
+      world.update(
+        1 / 60,
+        makeFlightState(world.beacon.position.x, world.beacon.position.y, world.beacon.position.z, 46),
+        null,
+      );
+      expect(outerPillar.visible).toBe(false);
+      expect(innerPillar.visible).toBe(false);
+    } finally {
+      for (const e of entities) e.dispose();
+      world.dispose();
+    }
+  });
 });

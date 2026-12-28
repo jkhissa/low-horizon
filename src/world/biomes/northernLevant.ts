@@ -640,7 +640,7 @@ export function createNorthernLevantWorld(): BiomeWorld {
       sky.followPosition(flightState.position);
       const t = corridorProgress(flightState.position.z);
       sky.setLerpAtmosphere(ATMOSPHERE_COAST, ATMOSPHERE_DESERT, t, fog);
-      beaconVisual.update(dt);
+      beaconVisual.update(dt, flightState.position);
       skimFx.update(dt, flightState, query);
     },
     createAmbientEntities(): WorldEntity[] {

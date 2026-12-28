@@ -39,22 +39,22 @@ export function createCloudLayerEntity(
     },
     {
       geometry: new THREE.IcosahedronGeometry(0.75, 1),
-      color: 0xf4f0ec,
+      color: 0xfaf6f2,
       matrix: composePartMatrix(1.0, -0.05, 0.25, 0, 0.4, 0, 1.25, 0.38, 0.9),
     },
     {
       geometry: new THREE.IcosahedronGeometry(0.7, 1),
-      color: 0xf0ebe6,
+      color: 0xf4efe9,
       matrix: composePartMatrix(-1.05, -0.06, -0.2, 0, -0.3, 0, 1.2, 0.36, 0.85),
     },
   ]);
 
-  const cloudMat = new THREE.MeshLambertMaterial({
+  // Soft unlit material keeps cloud undersides bright and airy against the sky
+  const cloudMat = new THREE.MeshBasicMaterial({
     color: config.colorHex,
     vertexColors: true,
-    flatShading: true,
     transparent: true,
-    opacity: config.opacity,
+    opacity: config.opacity * 0.85,
     depthWrite: false,
   });
 

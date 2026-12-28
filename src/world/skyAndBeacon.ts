@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { AtmosphereConfig, BeaconDef, Vec3 } from '../contracts';
-import { clamp } from './prng';
+import { clamp, smoothstep } from './prng';
 import { composePartMatrix, mergeColoredGeometries } from './instancing';
 
 export interface SkyDomeHandle {
@@ -137,7 +137,7 @@ export function createSkyDome(atmosphere: Readonly<AtmosphereConfig>): SkyDomeHa
 
 export interface BeaconVisualHandle {
   readonly group: THREE.Group;
-  update(dt: number): void;
+  update(dt: number, viewerPos?: Readonly<Vec3>): void;
 }
 
 /**
@@ -227,12 +227,30 @@ export function createBeaconVisual(
 
   return {
     group,
-    update(dt: number): void {
+    update(dt: number, viewerPos?: Readonly<Vec3>): void {
       phase += dt;
       ringsMesh.rotation.y += dt * 0.55;
       const pulse = 1 + Math.sin(phase * 2.2) * 0.05;
       ringsMesh.scale.set(pulse, 1, pulse);
-      outerMat.opacity = 0.2 + Math.sin(phase * 1.8) * 0.04;
+
+      // Smoothly attenuate vertical light-pillar when close (e.g. Arrival orbit)
+      // so the landmark and orbiting aircraft shine cleanly without white-out glare
+      let distFactor = 1;
+      if (viewerPos) {
+        const horizDist = Math.hypot(
+          viewerPos.x - beacon.position.x,
+          viewerPos.z - beacon.position.z,
+        );
+        distFactor = smoothstep(85, 260, horizDist);
+      }
+
+      const outerAlpha = (0.2 + Math.sin(phase * 1.8) * 0.04) * distFactor;
+      const innerAlpha = 0.38 * distFactor;
+      outerMat.opacity = outerAlpha;
+      innerMat.opacity = innerAlpha;
+      outerPillar.visible = outerAlpha > 0.005;
+      innerPillar.visible = innerAlpha > 0.005;
+      ringsMat.opacity = 0.24 + 0.48 * distFactor;
     },
   };
 }
