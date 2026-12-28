@@ -24,8 +24,9 @@ export interface CloudLayerConfig {
 }
 
 /**
- * Drifting high-altitude stylized clouds (1 draw call InstancedMesh).
- * Implements WorldEntity with deterministic shuffled order for Eco density scaling.
+ * Drifting high-altitude sunlit painterly clouds (1 draw call InstancedMesh).
+ * Multi-puff silhouette with bright sunlit crown & soft warm underside; uses MeshBasicMaterial
+ * so undersides never turn dark/muddy against the sky.
  */
 export function createCloudLayerEntity(
   config: CloudLayerConfig,
@@ -33,19 +34,29 @@ export function createCloudLayerEntity(
 ): WorldEntity {
   const cloudGeom = mergeColoredGeometries([
     {
-      geometry: new THREE.IcosahedronGeometry(1.0, 1),
+      geometry: new THREE.IcosahedronGeometry(1.0, 2),
       color: 0xffffff,
-      matrix: composePartMatrix(0, 0, 0, 0, 0, 0, 1.5, 0.45, 1.0),
+      matrix: composePartMatrix(0, 0.14, 0, 0, 0, 0, 1.55, 0.48, 1.05),
     },
     {
-      geometry: new THREE.IcosahedronGeometry(0.75, 1),
-      color: 0xfaf6f2,
-      matrix: composePartMatrix(1.0, -0.05, 0.25, 0, 0.4, 0, 1.25, 0.38, 0.9),
+      geometry: new THREE.IcosahedronGeometry(0.82, 2),
+      color: 0xfffaf4,
+      matrix: composePartMatrix(1.05, 0.04, 0.22, 0, 0.4, 0, 1.32, 0.42, 0.92),
     },
     {
-      geometry: new THREE.IcosahedronGeometry(0.7, 1),
-      color: 0xf4efe9,
-      matrix: composePartMatrix(-1.05, -0.06, -0.2, 0, -0.3, 0, 1.2, 0.36, 0.85),
+      geometry: new THREE.IcosahedronGeometry(0.78, 2),
+      color: 0xfbf4ec,
+      matrix: composePartMatrix(-1.08, 0.02, -0.18, 0, -0.3, 0, 1.28, 0.4, 0.88),
+    },
+    {
+      geometry: new THREE.IcosahedronGeometry(0.68, 1),
+      color: 0xf3e9df,
+      matrix: composePartMatrix(0.35, -0.1, -0.42, 0, 0.2, 0, 1.45, 0.28, 0.95),
+    },
+    {
+      geometry: new THREE.IcosahedronGeometry(0.58, 1),
+      color: 0xffffff,
+      matrix: composePartMatrix(-0.28, 0.26, 0.12, 0, 0.6, 0, 0.95, 0.42, 0.82),
     },
   ]);
 
@@ -54,7 +65,7 @@ export function createCloudLayerEntity(
     color: config.colorHex,
     vertexColors: true,
     transparent: true,
-    opacity: config.opacity * 0.85,
+    opacity: config.opacity * 0.84,
     depthWrite: false,
   });
 
@@ -80,9 +91,9 @@ export function createCloudLayerEntity(
     ys[slot] = rng.range(config.minY, config.maxY);
     zs[slot] = rng.range(config.zMin, config.zMax);
     rxs[slot] = rng.range(0, Math.PI * 2);
-    sxs[slot] = rng.range(48, 125);
+    sxs[slot] = rng.range(52, 132);
     sys[slot] = rng.range(24, 52);
-    szs[slot] = rng.range(38, 95);
+    szs[slot] = rng.range(40, 98);
   }
 
   let activeCount = fullCount;
@@ -159,7 +170,7 @@ export function createChimneySmokeEntity(
   const puffsPerChimney = 5;
   const fullCount = Math.max(1, emitters.length * puffsPerChimney);
 
-  const geom = new THREE.IcosahedronGeometry(1.4, 0);
+  const geom = new THREE.IcosahedronGeometry(1.4, 1);
   const mat = new THREE.MeshBasicMaterial({
     color: tintHex,
     transparent: true,
@@ -187,7 +198,7 @@ export function createChimneySmokeEntity(
       baseX[k] = em.x;
       baseY[k] = em.y;
       baseZ[k] = em.z;
-      phase[k] = (p / puffsPerChimney) + rng.range(0, 0.15);
+      phase[k] = p / puffsPerChimney + rng.range(0, 0.15);
       riseSpeed[k] = rng.range(0.08, 0.12);
       k++;
     }
@@ -274,14 +285,17 @@ export function createRiverBoatsEntity(spec: RiverBoatSpec): WorldEntity {
     },
   ]);
 
-  const mat = new THREE.MeshLambertMaterial({
+  const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    flatShading: true,
+    roughness: 0.78,
+    metalness: 0.05,
   });
 
   const fullCount = spec.count;
   const mesh = new THREE.InstancedMesh(hullGeom, mat, fullCount);
   mesh.name = spec.id;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
   mesh.frustumCulled = false;
 
   const zs = new Float32Array(fullCount);

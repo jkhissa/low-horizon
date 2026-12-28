@@ -33,22 +33,30 @@ varying vec3 vWorldDir;
 
 void main() {
   vec3 dir = normalize(vWorldDir);
+  vec3 sunDir = normalize(uSunDir);
   float elev = clamp(dir.y, 0.0, 1.0);
-  // Smooth painterly vertical gradient
-  float horizonMix = pow(1.0 - elev, 2.35);
+
+  // Smooth painterly Rayleigh-inspired sky dome gradient
+  float horizonMix = pow(1.0 - elev, 2.25);
   vec3 col = mix(uZenithColor, uHorizonColor, horizonMix);
 
-  // Subtle lower-hemisphere haze matching horizon
+  // Warm atmospheric horizon veil (Mie band hugging low altitudes)
+  float horizonBand = exp(-abs(dir.y) * 9.5);
+  float sunAzimuth = pow(max(dot(normalize(vec3(dir.x, 0.0, dir.z) + vec3(1e-5)), normalize(vec3(sunDir.x, 0.0, sunDir.z) + vec3(1e-5))), 0.0), 2.5);
+  col = mix(col, mix(uHorizonColor, uSunGlowColor, 0.55), horizonBand * (0.22 + 0.34 * sunAzimuth));
+
+  // Gentle lower-hemisphere bounce matching atmospheric haze
   if (dir.y < 0.0) {
-    col = mix(uHorizonColor, uHorizonColor * 0.88, clamp(-dir.y * 2.5, 0.0, 1.0));
+    col = mix(uHorizonColor, uHorizonColor * 0.86, clamp(-dir.y * 2.4, 0.0, 1.0));
   }
 
-  // Warm atmospheric sun halo + crisp solar disc
-  float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-  float halo = pow(sunDot, 7.0) * 0.42;
-  float tightGlow = pow(sunDot, 64.0) * 0.65;
-  float disc = smoothstep(0.9985, 0.9996, sunDot) * 0.9;
-  col += uSunGlowColor * (halo + tightGlow + disc);
+  // Broad atmospheric Mie glow + warm corona + crisp solar disc
+  float sunDot = max(dot(dir, sunDir), 0.0);
+  float wideHalo = pow(sunDot, 5.0) * 0.28;
+  float corona = pow(sunDot, 36.0) * 0.52;
+  float coreGlow = pow(sunDot, 180.0) * 0.65;
+  float disc = smoothstep(0.9986, 0.99955, sunDot) * 1.15;
+  col += uSunGlowColor * (wideHalo + corona + coreGlow + disc);
 
   gl_FragColor = vec4(col, 1.0);
 }
@@ -58,7 +66,7 @@ const _tmpColorA = new THREE.Color();
 const _tmpColorB = new THREE.Color();
 
 export function createSkyDome(atmosphere: Readonly<AtmosphereConfig>): SkyDomeHandle {
-  const geom = new THREE.SphereGeometry(4600, 24, 16);
+  const geom = new THREE.SphereGeometry(4600, 32, 20);
   const sunDir = new THREE.Vector3(
     atmosphere.sunDirection.x,
     atmosphere.sunDirection.y,
@@ -201,12 +209,12 @@ export function createBeaconVisual(
   // Merged double capture ring at target flight altitude (1 draw call)
   const ringsGeom = mergeColoredGeometries([
     {
-      geometry: new THREE.TorusGeometry(beacon.radius * 0.62, 2.4, 6, 32),
+      geometry: new THREE.TorusGeometry(beacon.radius * 0.62, 2.4, 8, 36),
       color: primaryColorHex,
       matrix: composePartMatrix(0, 0, 0, Math.PI / 2, 0, 0),
     },
     {
-      geometry: new THREE.TorusGeometry(beacon.radius * 0.4, 1.6, 6, 24),
+      geometry: new THREE.TorusGeometry(beacon.radius * 0.4, 1.6, 8, 28),
       color: coreColorHex,
       matrix: composePartMatrix(0, 12, 0, Math.PI / 2 + 0.18, 0, 0),
     },
@@ -234,7 +242,6 @@ export function createBeaconVisual(
       ringsMesh.scale.set(pulse, 1, pulse);
 
       // Smoothly attenuate vertical light-pillar when close (e.g. Arrival orbit)
-      // so the landmark and orbiting aircraft shine cleanly without white-out glare
       let distFactor = 1;
       if (viewerPos) {
         const horizDist = Math.hypot(
