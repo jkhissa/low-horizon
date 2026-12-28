@@ -1,0 +1,87 @@
+import type { AircraftConfig, AircraftId } from '../contracts';
+
+export const MIG29_CONFIG: AircraftConfig = {
+  id: 'mig29',
+  name: 'MiG-29',
+  nickname: 'Fulcrum',
+  eraTag: 'Late Cold War · 1983',
+  moodSummary:
+    'Fast, sweeping jet energy with twin afterburners, crisp roll response, and a 1980s Soviet green vector HUD.',
+  hudStyle: 'vector-soviet',
+  audioProfile: 'jet',
+  // Speeds in m/s (1:1 world scale; HUD displays speed * 3.6 km/h)
+  minSpeed: 48,
+  cruiseSpeed: 80,
+  maxSpeed: 102,
+  afterburnerSpeed: 122,
+  hasAfterburner: true,
+  defaultThrottle: 0.50,
+  // Aerodynamics & attitude coupling
+  thrustAccel: 1.35,
+  dragDecel: 0.95,
+  climbSpeedFactor: 0.45,
+  maxPitchRad: 0.65,
+  pitchRate: 1.65,
+  pitchReturnRate: 0.75,
+  maxRollRad: 1.18,
+  rollRate: 3.10,
+  rollReturnRate: 0.85,
+  turnFactor: 1.15,
+  maxTanBank: 2.0,
+  stallNoseDropRate: 0.55,
+  // Collision & camera tuning
+  collisionRadius: 2.8,
+  chaseOffset: { x: 0, y: 4.2, z: 14.5 },
+  chaseLookAhead: 18,
+  baseFov: 60,
+  boostFov: 70,
+  cockpitFov: 66,
+};
+
+export const AN2_CONFIG: AircraftConfig = {
+  id: 'an2',
+  name: 'Antonov An-2',
+  nickname: 'Kukuruznik',
+  eraTag: 'Soviet Utility · 1947',
+  moodSummary:
+    'Ultra-slow, forgiving radial biplane with a tight turning radius and warm bakelite analog dials.',
+  hudStyle: 'analog-dials',
+  audioProfile: 'prop',
+  // Speeds in m/s (An-2 cruise = 40.0% of MiG-29 cruise)
+  minSpeed: 18,
+  cruiseSpeed: 32,
+  maxSpeed: 42,
+  afterburnerSpeed: 42,
+  hasAfterburner: false,
+  defaultThrottle: 0.58,
+  // Aerodynamics & attitude coupling
+  thrustAccel: 1.10,
+  dragDecel: 1.25,
+  climbSpeedFactor: 0.35,
+  maxPitchRad: 0.50,
+  pitchRate: 1.30,
+  pitchReturnRate: 1.35,
+  maxRollRad: 0.82,
+  rollRate: 2.05,
+  rollReturnRate: 1.75,
+  turnFactor: 1.45,
+  maxTanBank: 1.2,
+  stallNoseDropRate: 0.35,
+  // Collision & camera tuning
+  collisionRadius: 3.2,
+  chaseOffset: { x: 0, y: 3.8, z: 13.0 },
+  chaseLookAhead: 14,
+  baseFov: 56,
+  boostFov: 60,
+  cockpitFov: 64,
+};
+
+export const AIRCRAFT_CONFIGS: Readonly<Record<AircraftId, AircraftConfig>> = {
+  mig29: MIG29_CONFIG,
+  an2: AN2_CONFIG,
+};
+
+export const AIRCRAFT_LIST: readonly AircraftConfig[] = [
+  MIG29_CONFIG,
+  AN2_CONFIG,
+];
