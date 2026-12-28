@@ -19,10 +19,24 @@ export interface DensityHandle {
   readonly fullCount: number;
 }
 
+export interface UVRect {
+  readonly u0: number;
+  readonly v0: number;
+  readonly u1: number;
+  readonly v1: number;
+}
+
 export interface ColoredGeometryPart {
   geometry: THREE.BufferGeometry;
   color: number;
   matrix?: THREE.Matrix4;
+  /** Optional UV sub-rectangle remapping (used for combined facade/roof texture atlases). */
+  uvRect?: UVRect;
+}
+
+export interface InstancedMeshOptions {
+  readonly castShadow?: boolean;
+  readonly receiveShadow?: boolean;
 }
 
 const _dummy = new THREE.Object3D();
@@ -31,15 +45,14 @@ const _v3 = new THREE.Vector3();
 const _nMat = new THREE.Matrix3();
 
 /**
- * Builds a single flat-shaded vertex-colored BufferGeometry from multiple sub-geometries.
- * Disposes temporary clones; callers retain ownership of their input geometries or pass fresh ones
- * with `disposeInputs = true` (default).
+ * Builds a single vertex-colored + UV-preserving BufferGeometry from multiple sub-geometries.
+ * Disposes temporary clones; callers pass fresh geometries with `disposeInputs = true` (default).
  */
 export function mergeColoredGeometries(
   parts: readonly ColoredGeometryPart[],
   disposeInputs = true,
 ): THREE.BufferGeometry {
-  const expanded: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
+  const expanded: Array<{ geom: THREE.BufferGeometry; color: number; uvRect?: UVRect }> = [];
   let totalVerts = 0;
 
   for (const part of parts) {
@@ -62,7 +75,7 @@ export function mergeColoredGeometries(
 
     const posAttr = nonIndexed.getAttribute('position');
     totalVerts += posAttr.count;
-    expanded.push({ geom: nonIndexed, color: part.color });
+    expanded.push({ geom: nonIndexed, color: part.color, uvRect: part.uvRect });
 
     if (disposeInputs) {
       src.dispose();
@@ -72,11 +85,14 @@ export function mergeColoredGeometries(
   const positions = new Float32Array(totalVerts * 3);
   const normals = new Float32Array(totalVerts * 3);
   const colors = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
 
   let offset = 0;
   for (const item of expanded) {
     const posAttr = item.geom.getAttribute('position');
     const normAttr = item.geom.getAttribute('normal');
+    const uvAttr = item.geom.getAttribute('uv');
+    const rect = item.uvRect;
     _color.setHex(item.color);
 
     for (let i = 0; i < posAttr.count; i++) {
@@ -92,6 +108,17 @@ export function mergeColoredGeometries(
       colors[idx] = _color.r;
       colors[idx + 1] = _color.g;
       colors[idx + 2] = _color.b;
+
+      const uIdx = (offset + i) * 2;
+      const rawU = uvAttr ? uvAttr.getX(i) : 0.5;
+      const rawV = uvAttr ? uvAttr.getY(i) : 0.5;
+      if (rect) {
+        uvs[uIdx] = rect.u0 + rawU * (rect.u1 - rect.u0);
+        uvs[uIdx + 1] = rect.v0 + rawV * (rect.v1 - rect.v0);
+      } else {
+        uvs[uIdx] = rawU;
+        uvs[uIdx + 1] = rawV;
+      }
     }
 
     offset += posAttr.count;
@@ -102,6 +129,7 @@ export function mergeColoredGeometries(
   merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   merged.computeBoundingSphere();
   return merged;
 }
@@ -127,8 +155,8 @@ export function composePartMatrix(
 
 /**
  * Creates an InstancedMesh with a mandatory deterministic Fisher-Yates shuffle on placements
- * so Eco-mode thinning (`mesh.count = floor(fullCount * 0.6)`) reduces density uniformly along
- * the entire corridor instead of clipping the far 40%.
+ * so Balanced/Eco density thinning (`mesh.count = floor(fullCount * scale)`) reduces density
+ * uniformly along the entire corridor instead of clipping the far end.
  */
 export function createShuffledInstancedMesh(
   geometry: THREE.BufferGeometry,
@@ -136,6 +164,7 @@ export function createShuffledInstancedMesh(
   placements: readonly InstancePlacement[],
   rng: SeededRNG,
   name: string,
+  options: InstancedMeshOptions = {},
 ): DensityHandle {
   const shuffled = placements.slice();
   rng.shuffleInPlace(shuffled);
@@ -143,8 +172,8 @@ export function createShuffledInstancedMesh(
   const count = shuffled.length;
   const mesh = new THREE.InstancedMesh(geometry, material, Math.max(1, count));
   mesh.name = name;
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
+  mesh.castShadow = options.castShadow ?? false;
+  mesh.receiveShadow = options.receiveShadow ?? false;
 
   let hasInstanceColors = false;
   for (let i = 0; i < count; i++) {
@@ -189,10 +218,11 @@ export function applyDensityScale(handles: readonly DensityHandle[], scale: numb
   }
 }
 
-/** Recursively disposes geometries, materials, and textures owned by a group. */
+/** Recursively disposes geometries, materials, and all attached textures owned by a group. */
 export function disposeObject3D(root: THREE.Object3D): void {
   const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
 
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -212,10 +242,14 @@ export function disposeObject3D(root: THREE.Object3D): void {
     g.dispose();
   }
   for (const m of materials) {
-    const matWithMap = m as THREE.MeshLambertMaterial;
-    if (matWithMap.map) {
-      matWithMap.map.dispose();
-    }
+    const mat = m as THREE.MeshStandardMaterial;
+    if (mat.map) textures.add(mat.map);
+    if (mat.bumpMap) textures.add(mat.bumpMap);
+    if (mat.normalMap) textures.add(mat.normalMap);
+    if (mat.roughnessMap) textures.add(mat.roughnessMap);
     m.dispose();
+  }
+  for (const t of textures) {
+    t.dispose();
   }
 }

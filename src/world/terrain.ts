@@ -1,14 +1,15 @@
 import * as THREE from 'three';
 import type { BeaconDef, CollisionResult, SurfaceType, Vec3, WorldQuery, ZoneInfo } from '../contracts';
-import { clamp } from './prng';
+import { clamp, fbm2D01, smoothstep } from './prng';
 
 export const TERRAIN_Z_MAX = 800;
 export const TERRAIN_Z_MIN = -9400;
 export const TERRAIN_HALF_X = 2200;
 export const CORRIDOR_HALF_WIDTH = 1450;
 export const TERRAIN_CHUNK_COUNT = 8;
-export const TERRAIN_SEGS_X = 96;
-export const TERRAIN_SEGS_Z = 32;
+export const TERRAIN_SEGS_X = 144;
+export const TERRAIN_SEGS_Z = 48;
+export const TERRAIN_UV_TILE_M = 120;
 
 export interface ObstacleCylinder {
   readonly x: number;
@@ -33,29 +34,52 @@ export interface TerrainColorSampler {
   (x: number, z: number, height: number, slope: number, out: THREE.Color): void;
 }
 
+export interface TerrainMaterialOptions {
+  readonly map?: THREE.CanvasTexture | null;
+  readonly bumpMap?: THREE.CanvasTexture | null;
+  readonly bumpScale?: number;
+  readonly roughness?: number;
+  readonly metalness?: number;
+}
+
 /**
- * Non-uniform X coordinate mapping: ~21 m resolution along the central flight corridor,
- * widening to ~95 m on distant mountain flanks.
+ * Non-uniform X coordinate mapping: ~14 m high resolution along the central flight corridor,
+ * widening smoothly to ~62 m on distant mountain flanks.
  */
 export function mapTerrainX(u: number): number {
   return TERRAIN_HALF_X * (0.45 * u + 0.55 * u * u * u);
 }
 
 /**
- * Builds 8 frustum-culled Z-chunks with shared edge coordinates (zero cracks),
- * vertex-colored flat-shaded Lambert material, and zero shadows.
+ * Shared smooth forest-patch noise mask returning [0, 1].
+ * Forms lush continuous woodlands with natural clearings instead of uniform scatter.
+ */
+export function sampleForestDensity(x: number, z: number, seed: number): number {
+  return smoothstep(0.35, 0.62, fbm2D01(x * 0.0014, z * 0.0014, seed, 3));
+}
+
+/**
+ * Builds 8 frustum-culled Z-chunks (144x48 smooth-shaded per chunk) with shared edge
+ * coordinates, analytical cross-seam normals (zero chunk seam shading artifacts),
+ * world-tiled UVs (120 m tile), detail textures, and soft shadow receiving.
  */
 export function buildChunkedTerrain(
   getHeight: (x: number, z: number) => number,
   sampleColor: TerrainColorSampler,
   namePrefix: string,
-): { group: THREE.Group; chunks: THREE.Mesh[]; material: THREE.MeshLambertMaterial } {
+  matOptions: TerrainMaterialOptions = {},
+): { group: THREE.Group; chunks: THREE.Mesh[]; material: THREE.MeshStandardMaterial } {
   const group = new THREE.Group();
   group.name = `${namePrefix}-terrain`;
 
-  const material = new THREE.MeshLambertMaterial({
+  const material = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    flatShading: true,
+    map: matOptions.map ?? null,
+    bumpMap: matOptions.bumpMap ?? null,
+    bumpScale: matOptions.bumpScale ?? 0.65,
+    roughness: matOptions.roughness ?? 0.92,
+    metalness: matOptions.metalness ?? 0.02,
+    flatShading: false,
   });
 
   const chunks: THREE.Mesh[] = [];
@@ -72,7 +96,7 @@ export function buildChunkedTerrain(
     xs[ix] = mapTerrainX(u);
   }
 
-  // Precompute shared triangle indices (same topology for all 8 chunks)
+  // Precompute shared triangle indices (145 * 49 = 7,105 verts < 65,535 -> fits Uint16Array)
   const indexCount = TERRAIN_SEGS_X * TERRAIN_SEGS_Z * 6;
   const sharedIndices = new Uint16Array(indexCount);
   let ptr = 0;
@@ -93,7 +117,7 @@ export function buildChunkedTerrain(
   }
 
   const scratchColor = new THREE.Color();
-  const slopeStep = 12;
+  const slopeStep = 8;
 
   for (let c = 0; c < TERRAIN_CHUNK_COUNT; c++) {
     const zStart = TERRAIN_Z_MAX - c * chunkLen;
@@ -101,7 +125,9 @@ export function buildChunkedTerrain(
 
     const vertCount = vertsX * vertsZ;
     const positions = new Float32Array(vertCount * 3);
+    const normals = new Float32Array(vertCount * 3);
     const colors = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
 
     for (let iz = 0; iz < vertsZ; iz++) {
       const tz = iz / TERRAIN_SEGS_Z;
@@ -111,36 +137,51 @@ export function buildChunkedTerrain(
         const x = xs[ix]!;
         const y = getHeight(x, z);
 
-        // Central finite-difference slope magnitude
+        // Central finite-difference gradient for analytical smooth normals across seams
         const dhdx = (getHeight(x + slopeStep, z) - getHeight(x - slopeStep, z)) / (2 * slopeStep);
         const dhdz = (getHeight(x, z + slopeStep) - getHeight(x, z - slopeStep)) / (2 * slopeStep);
         const slope = Math.hypot(dhdx, dhdz);
 
+        const invLen = 1 / Math.hypot(dhdx, 1, dhdz);
+        const nx = -dhdx * invLen;
+        const ny = invLen;
+        const nz = -dhdz * invLen;
+
         sampleColor(x, z, y, slope, scratchColor);
 
-        const vi = (iz * vertsX + ix) * 3;
+        const vIdx = iz * vertsX + ix;
+        const vi = vIdx * 3;
         positions[vi] = x;
         positions[vi + 1] = y;
         positions[vi + 2] = z;
 
+        normals[vi] = nx;
+        normals[vi + 1] = ny;
+        normals[vi + 2] = nz;
+
         colors[vi] = scratchColor.r;
         colors[vi + 1] = scratchColor.g;
         colors[vi + 2] = scratchColor.b;
+
+        const ui = vIdx * 2;
+        uvs[ui] = x / TERRAIN_UV_TILE_M;
+        uvs[ui + 1] = z / TERRAIN_UV_TILE_M;
       }
     }
 
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geom.setIndex(new THREE.BufferAttribute(sharedIndices, 1));
-    geom.computeVertexNormals();
     geom.computeBoundingBox();
     geom.computeBoundingSphere();
 
     const mesh = new THREE.Mesh(geom, material);
     mesh.name = `${namePrefix}-chunk-${c}`;
     mesh.castShadow = false;
-    mesh.receiveShadow = false;
+    mesh.receiveShadow = true;
     mesh.frustumCulled = true;
 
     chunks.push(mesh);

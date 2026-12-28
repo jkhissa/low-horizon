@@ -1,7 +1,18 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import type { BiomeId, FlightState } from '../../contracts';
-import { worldFactory } from '../index';
+import {
+  createBaikalIceTexture,
+  createBuildingAtlasTexture,
+  createFacadeTexture,
+  createRoofTexture,
+  createTerrainDetailTexture,
+  createWaterRippleTexture,
+  sampleForestDensity,
+  TERRAIN_SEGS_X,
+  TERRAIN_SEGS_Z,
+  worldFactory,
+} from '../index';
 
 const ALL_BIOMES: readonly BiomeId[] = [
   'european-city',
@@ -13,6 +24,7 @@ function makeFlightState(x: number, y: number, z: number, agl = 12): FlightState
   return {
     position: { x, y, z },
     velocity: { x: 0, y: 0, z: -60 },
+    quaternion: { x: 0, y: 0, z: 0, w: 1 },
     yaw: 0,
     pitch: 0,
     roll: 0,
@@ -24,18 +36,55 @@ function makeFlightState(x: number, y: number, z: number, agl = 12): FlightState
   };
 }
 
-function countRenderableDrawCalls(root: THREE.Object3D): number {
-  let count = 0;
+function countRenderableDrawCalls(root: THREE.Object3D): { main: number; shadowCasters: number } {
+  let main = 0;
+  let shadowCasters = 0;
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (mesh.isMesh && mesh.visible) {
-      count++;
+      main++;
+      if (mesh.castShadow) shadowCasters++;
     }
   });
-  return count;
+  return { main, shadowCasters };
 }
 
-describe('world biomes & draw-call / Eco budgets', () => {
+function extractInstancePositions(mesh: THREE.InstancedMesh): Array<{ x: number; y: number; z: number }> {
+  const mat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const out: Array<{ x: number; y: number; z: number }> = [];
+  for (let i = 0; i < mesh.count; i++) {
+    mesh.getMatrixAt(i, mat);
+    pos.setFromMatrixPosition(mat);
+    out.push({ x: pos.x, y: pos.y, z: pos.z });
+  }
+  return out;
+}
+
+function medianNearestNeighborDistXZ(
+  pts: readonly { x: number; z: number }[],
+  sampleLimit = pts.length,
+): number {
+  const nnDists: number[] = [];
+  const count = Math.min(pts.length, sampleLimit);
+  for (let i = 0; i < count; i++) {
+    const a = pts[i]!;
+    let bestSq = Infinity;
+    for (let j = 0; j < pts.length; j++) {
+      if (i === j) continue;
+      const b = pts[j]!;
+      const dx = a.x - b.x;
+      const dz = a.z - b.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestSq) bestSq = dSq;
+    }
+    nnDists.push(Math.sqrt(bestSq));
+  }
+  nnDists.sort((a, b) => a - b);
+  return nnDists[Math.floor(nnDists.length / 2)] ?? Infinity;
+}
+
+describe('world biomes, procedural textures, settlements, forests & budgets (v1.1)', () => {
   it('exposes all three biomes with metadata via worldFactory', () => {
     expect(worldFactory.list.map((b) => b.id)).toEqual(ALL_BIOMES);
     for (const id of ALL_BIOMES) {
@@ -43,6 +92,59 @@ describe('world biomes & draw-call / Eco budgets', () => {
       expect(meta.id).toBe(id);
       expect(meta.corridorLengthM).toBeGreaterThanOrEqual(6000);
       expect(meta.paletteHex.length).toBe(4);
+    }
+  });
+
+  it('procedural texture generators run safely in headless Node without throwing', () => {
+    expect(createTerrainDetailTexture('european', 1)).toEqual({ map: null, bumpMap: null });
+    expect(createTerrainDetailTexture('levant', 2)).toEqual({ map: null, bumpMap: null });
+    expect(createTerrainDetailTexture('tundra', 3)).toEqual({ map: null, bumpMap: null });
+    expect(createFacadeTexture('european', 4)).toBeNull();
+    expect(createFacadeTexture('levant', 5)).toBeNull();
+    expect(createFacadeTexture('timber', 6)).toBeNull();
+    expect(createRoofTexture('terracotta', 7)).toBeNull();
+    expect(createRoofTexture('slate', 8)).toBeNull();
+    expect(createRoofTexture('snow-timber', 9)).toBeNull();
+    expect(createBuildingAtlasTexture('european', 'terracotta', 10)).toBeNull();
+    expect(createWaterRippleTexture('river', 11)).toEqual({ map: null, bumpMap: null });
+    expect(createWaterRippleTexture('sea', 12)).toEqual({ map: null, bumpMap: null });
+    expect(createBaikalIceTexture(13)).toEqual({ map: null, bumpMap: null });
+
+    // Shared forest density noise mask stays strictly in [0, 1] and is deterministic
+    const d1 = sampleForestDensity(540, -2100, 104729);
+    const d2 = sampleForestDensity(540, -2100, 104729);
+    expect(d1).toBe(d2);
+    expect(d1).toBeGreaterThanOrEqual(0);
+    expect(d1).toBeLessThanOrEqual(1);
+  });
+
+  it.each(ALL_BIOMES)('%s builds 144x48 smooth-shaded shadow-receiving terrain chunks with UVs', (biomeId) => {
+    const world = worldFactory.createWorld(biomeId);
+    try {
+      const terrainChunks: THREE.Mesh[] = [];
+      world.root.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh && m.name.includes('-chunk-')) {
+          terrainChunks.push(m);
+        }
+      });
+
+      expect(terrainChunks.length).toBe(8);
+      const expectedVerts = (TERRAIN_SEGS_X + 1) * (TERRAIN_SEGS_Z + 1);
+      expect(TERRAIN_SEGS_X).toBe(144);
+      expect(TERRAIN_SEGS_Z).toBe(48);
+
+      for (const chunk of terrainChunks) {
+        expect(chunk.geometry.getAttribute('position').count).toBe(expectedVerts);
+        expect(chunk.geometry.getAttribute('normal').count).toBe(expectedVerts);
+        expect(chunk.geometry.getAttribute('uv').count).toBe(expectedVerts);
+        expect(chunk.receiveShadow).toBe(true);
+        const mat = chunk.material as THREE.MeshStandardMaterial;
+        expect(mat.isMeshStandardMaterial).toBe(true);
+        expect(mat.flatShading).toBe(false);
+      }
+    } finally {
+      world.dispose();
     }
   });
 
@@ -54,14 +156,12 @@ describe('world biomes & draw-call / Eco budgets', () => {
       expect(w1.spawn).toEqual(w2.spawn);
       expect(w1.beacon).toEqual(w2.beacon);
 
-      // Compare deterministic heightfield samples across the corridor
       for (let z = 0; z >= -8000; z -= 800) {
         for (const x of [-900, -300, 0, 300, 900]) {
           expect(w1.query.getTerrainHeight(x, z)).toBe(w2.query.getTerrainHeight(x, z));
         }
       }
 
-      // Compare deterministic instanced mesh matrices
       const meshes1: THREE.InstancedMesh[] = [];
       const meshes2: THREE.InstancedMesh[] = [];
       w1.root.traverse((o) => {
@@ -72,13 +172,13 @@ describe('world biomes & draw-call / Eco budgets', () => {
       });
 
       expect(meshes1.length).toBe(meshes2.length);
-      expect(meshes1.length).toBeGreaterThan(2);
+      expect(meshes1.length).toBeGreaterThan(3);
 
       const m1 = new THREE.Matrix4();
       const m2 = new THREE.Matrix4();
       for (let i = 0; i < meshes1.length; i++) {
         expect(meshes1[i]!.count).toBe(meshes2[i]!.count);
-        const sampleCount = Math.min(10, meshes1[i]!.count);
+        const sampleCount = Math.min(12, meshes1[i]!.count);
         for (let k = 0; k < sampleCount; k++) {
           meshes1[i]!.getMatrixAt(k, m1);
           meshes2[i]!.getMatrixAt(k, m2);
@@ -98,13 +198,11 @@ describe('world biomes & draw-call / Eco budgets', () => {
       try {
         const { spawn, beacon, query } = world;
 
-        // Safe airborne spawn clearance
         const spawnSurf = query.getSurfaceHeight(spawn.position.x, spawn.position.z);
         const spawnClearance = spawn.position.y - spawnSurf;
         expect(spawnClearance).toBeGreaterThanOrEqual(40);
         expect(query.queryCollision(spawn.position, 4).hit).toBe(false);
 
-        // Reachable Point B beacon well above terrain and clear of landmark colliders
         const beaconSurf = query.getSurfaceHeight(beacon.position.x, beacon.position.z);
         expect(beacon.position.y - beaconSurf).toBeGreaterThanOrEqual(25);
         expect(query.isInsideBeacon(beacon.position)).toBe(true);
@@ -118,37 +216,60 @@ describe('world biomes & draw-call / Eco budgets', () => {
   );
 
   it.each(ALL_BIOMES)(
-    '%s stays well inside <= 120 draw-call ceiling and supports 60% Eco density scaling',
+    '%s has dense forests (>= 4,500 trees in Quality), scales cleanly in Balanced/Eco, and obeys draw-call ceilings',
     (biomeId) => {
       const world = worldFactory.createWorld(biomeId);
       const entities = world.createAmbientEntities();
 
       try {
-        const worldDrawCalls = countRenderableDrawCalls(world.root);
-        let entityDrawCalls = 0;
+        const worldCalls = countRenderableDrawCalls(world.root);
+        let entityMain = 0;
+        let entityShadow = 0;
         for (const e of entities) {
-          entityDrawCalls += countRenderableDrawCalls(e.object3D);
+          const c = countRenderableDrawCalls(e.object3D);
+          entityMain += c.main;
+          entityShadow += c.shadowCasters;
         }
-        const totalDrawCalls = worldDrawCalls + entityDrawCalls;
-        // Budget in DESIGN §4 reserves ~14 draw calls for aircraft; total scene must be <= 120
-        expect(totalDrawCalls).toBeLessThanOrEqual(40);
-        expect(totalDrawCalls + 14).toBeLessThanOrEqual(120);
+        const totalMain = worldCalls.main + entityMain;
+        const totalWithShadows = totalMain + worldCalls.shadowCasters + entityShadow;
 
-        // Record full decorative InstancedMesh counts (exclude skim FX pool)
+        // Balanced/Eco (no shadows, +16 aircraft reserve) <= 120; Quality (with shadows + 22 aircraft) <= 220
+        expect(totalMain + 16).toBeLessThanOrEqual(120);
+        expect(totalWithShadows + 22).toBeLessThanOrEqual(220);
+
+        // Count tree instances in Quality mode
+        const treeMeshes: THREE.InstancedMesh[] = [];
         const decorativeMeshes: THREE.InstancedMesh[] = [];
         world.root.traverse((o) => {
           const im = o as THREE.InstancedMesh;
           if (im.isInstancedMesh && im.name !== 'surface-skim-fx') {
             decorativeMeshes.push(im);
+            if (
+              im.name.includes('tree') ||
+              im.name.includes('cedar') ||
+              im.name.includes('pine') ||
+              im.name.includes('olive') ||
+              im.name.includes('taiga')
+            ) {
+              treeMeshes.push(im);
+            }
           }
         });
-        expect(decorativeMeshes.length).toBeGreaterThanOrEqual(3);
+
+        const totalTreesQuality = treeMeshes.reduce((acc, m) => acc + m.count, 0);
+        expect(totalTreesQuality).toBeGreaterThanOrEqual(4500);
+
+        // Verify Balanced (0.55) and Eco (0.30) density scaling
         const fullCounts = decorativeMeshes.map((m) => m.count);
 
-        world.setDensityScale(0.6);
+        world.setDensityScale(0.55);
         for (let i = 0; i < decorativeMeshes.length; i++) {
-          const expected = Math.max(1, Math.floor(fullCounts[i]! * 0.6));
-          expect(decorativeMeshes[i]!.count).toBe(expected);
+          expect(decorativeMeshes[i]!.count).toBe(Math.max(1, Math.floor(fullCounts[i]! * 0.55)));
+        }
+
+        world.setDensityScale(0.3);
+        for (let i = 0; i < decorativeMeshes.length; i++) {
+          expect(decorativeMeshes[i]!.count).toBe(Math.max(1, Math.floor(fullCounts[i]! * 0.3)));
         }
 
         world.setDensityScale(1.0);
@@ -156,7 +277,7 @@ describe('world biomes & draw-call / Eco budgets', () => {
           expect(decorativeMeshes[i]!.count).toBe(fullCounts[i]!);
         }
 
-        // Verify world.update & ambient entities update cleanly without errors
+        // Verify world.update & ambient entities update cleanly
         const fog = new THREE.Fog(
           world.atmosphere.fogColorHex,
           world.atmosphere.fogNear,
@@ -170,13 +291,13 @@ describe('world biomes & draw-call / Eco budgets', () => {
         );
         world.update(1 / 60, state, fog);
         for (const e of entities) {
-          e.setDensityScale?.(0.6);
+          e.setDensityScale?.(0.55);
           e.update({
             dt: 1 / 60,
             elapsedSec: 1.0,
             flightState: state,
             worldQuery: world.query,
-            densityScale: 0.6,
+            densityScale: 0.55,
           });
         }
       } finally {
@@ -186,12 +307,80 @@ describe('world biomes & draw-call / Eco budgets', () => {
     },
   );
 
+  it('Northern Levant enforces ZERO beach houses (every single building strictly y >= 8 m) and tight coastal town clustering', () => {
+    const world = worldFactory.createWorld('northern-levant');
+    try {
+      const terracotta = world.root.getObjectByName('lev-coastal-terracotta') as THREE.InstancedMesh;
+      const stucco = world.root.getObjectByName('lev-coastal-stucco') as THREE.InstancedMesh;
+      const wadi = world.root.getObjectByName('lev-wadi-villages') as THREE.InstancedMesh;
+      const harbors = world.root.getObjectByName('lev-harbor-quays');
+
+      expect(terracotta).toBeDefined();
+      expect(stucco).toBeDefined();
+      expect(wadi).toBeDefined();
+      expect(harbors).toBeDefined();
+
+      const coastalPts = [
+        ...extractInstancePositions(terracotta),
+        ...extractInstancePositions(stucco),
+      ];
+      const wadiPts = extractInstancePositions(wadi);
+      const allBuildings = [...coastalPts, ...wadiPts];
+
+      expect(coastalPts.length).toBeGreaterThanOrEqual(250);
+      expect(wadiPts.length).toBeGreaterThanOrEqual(40);
+
+      // HARD INVARIANT: zero buildings on the beach or below y = 8 m!
+      let minTerrainY = Infinity;
+      for (const p of allBuildings) {
+        const ty = world.query.getTerrainHeight(p.x, p.z);
+        if (ty < minTerrainY) minTerrainY = ty;
+        expect(ty).toBeGreaterThanOrEqual(8.0);
+      }
+      expect(minTerrainY).toBeGreaterThanOrEqual(8.0);
+
+      // Tightly clustered hillside/headland Mediterranean towns (not scattered random houses)
+      const medianNN = medianNearestNeighborDistXZ(coastalPts);
+      expect(medianNN).toBeLessThanOrEqual(24);
+    } finally {
+      world.dispose();
+    }
+  });
+
+  it('European Cityscape & Russian Tundra form tightly planned urban blocks and cove timber villages', () => {
+    const eu = worldFactory.createWorld('european-city');
+    const sib = worldFactory.createWorld('siberian-tundra');
+    try {
+      // European planned courtyard blocks + stone river quays
+      expect(eu.root.getObjectByName('eu-river-quays')).toBeDefined();
+      const euTerr = eu.root.getObjectByName('eu-houses-terracotta') as THREE.InstancedMesh;
+      const euSlate = eu.root.getObjectByName('eu-houses-slate') as THREE.InstancedMesh;
+      const euCorner = eu.root.getObjectByName('eu-houses-corner') as THREE.InstancedMesh;
+      const euPts = [
+        ...extractInstancePositions(euTerr),
+        ...extractInstancePositions(euSlate),
+        ...extractInstancePositions(euCorner),
+      ];
+      expect(euPts.length).toBeGreaterThanOrEqual(900);
+      expect(medianNearestNeighborDistXZ(euPts, 400)).toBeLessThanOrEqual(28);
+
+      // Baikal 3 sheltered cove timber villages + docks
+      expect(sib.root.getObjectByName('sib-cove-docks')).toBeDefined();
+      const cabins = sib.root.getObjectByName('sib-timber-cabins') as THREE.InstancedMesh;
+      const cabinPts = extractInstancePositions(cabins);
+      expect(cabinPts.length).toBeGreaterThanOrEqual(30);
+      expect(medianNearestNeighborDistXZ(cabinPts)).toBeLessThanOrEqual(32);
+    } finally {
+      eu.dispose();
+      sib.dispose();
+    }
+  });
+
   it('Northern Levant has measurable 3-zone elevation, color, and dynamic fog progression', () => {
     const world = worldFactory.createWorld('northern-levant');
     try {
       const { query } = world;
 
-      // Zone 0: Mediterranean Coast (sea at z = -300, headland at z = -1650)
       const z0Sea = query.getZoneInfo(0, -300);
       const z0Headland = query.getZoneInfo(0, -1650);
       const hCoastSea = query.getTerrainHeight(0, -300);
@@ -203,7 +392,6 @@ describe('world biomes & draw-call / Eco budgets', () => {
       expect(hCoastHeadland).toBeGreaterThan(2);
       expect(hCoastHeadland).toBeLessThan(65);
 
-      // Zone 1: Coastal Cedar Mountain Ridge (pass at z = -3780, flanks at x = ±750)
       const z1Ridge = query.getZoneInfo(0, -3780);
       const hRidgePass = query.getTerrainHeight(0, -3780);
       const hRidgeFlank = query.getTerrainHeight(750, -3780);
@@ -212,7 +400,6 @@ describe('world biomes & draw-call / Eco budgets', () => {
       expect(hRidgePass).toBeGreaterThan(hCoastHeadland + 45);
       expect(hRidgeFlank).toBeGreaterThan(150);
 
-      // Zone 2: Inland Arid Plateau (z = -7000)
       const z2Desert = query.getZoneInfo(0, -7000);
       const hPlateau = query.getTerrainHeight(0, -7000);
       expect(z2Desert.zoneIndex).toBe(2);
@@ -221,19 +408,16 @@ describe('world biomes & draw-call / Eco budgets', () => {
       expect(hPlateau).toBeLessThan(hRidgeFlank - 35);
       expect(query.getSurfaceType(0, -7000)).toBe('sand');
 
-      // Distinct zone names and measurable RGB shift from cool/green coast-ridge to warm ochre desert
       expect(new Set([z0Sea.zoneName, z1Ridge.zoneName, z2Desert.zoneName]).size).toBe(3);
 
       const cSea = new THREE.Color(z0Sea.terrainColorHex);
       const cRidge = new THREE.Color(z1Ridge.terrainColorHex);
       const cDesert = new THREE.Color(z2Desert.terrainColorHex);
 
-      // Sea is blue/cyan dominant; cedar ridge is green/cool; desert ochre is red/warm dominant
       expect(cSea.b).toBeGreaterThan(cSea.r);
       expect(cDesert.r).toBeGreaterThan(cDesert.b + 0.2);
       expect(cDesert.r).toBeGreaterThan(cRidge.r + 0.15);
 
-      // Dynamic fog color shifts smoothly from coastal blue (z=0) to warm desert haze (z=-8400)
       const fog = new THREE.Fog(
         world.atmosphere.fogColorHex,
         world.atmosphere.fogNear,
@@ -256,25 +440,21 @@ describe('world biomes & draw-call / Eco budgets', () => {
     const entities = world.createAmbientEntities();
 
     try {
-      // Clouds use unlit MeshBasicMaterial so undersides never render dark
       const cloudEntity = entities.find((e) => e.kind === 'cloud');
       expect(cloudEntity).toBeDefined();
       const cloudMesh = cloudEntity!.object3D as THREE.InstancedMesh;
       expect((cloudMesh.material as THREE.MeshBasicMaterial).isMeshBasicMaterial).toBe(true);
 
-      // Find beacon pillars (outer & inner cylinders inside destination-beacon)
       const beaconGroup = world.root.getObjectByName('destination-beacon');
       expect(beaconGroup).toBeDefined();
       const outerPillar = beaconGroup!.children[0] as THREE.Mesh;
       const innerPillar = beaconGroup!.children[1] as THREE.Mesh;
 
-      // Far approach (> 400m): pillars clearly visible
       world.update(1 / 60, makeFlightState(0, 80, world.beacon.position.z + 600, 60), null);
       expect(outerPillar.visible).toBe(true);
       expect(innerPillar.visible).toBe(true);
       expect((outerPillar.material as THREE.MeshBasicMaterial).opacity).toBeGreaterThan(0.12);
 
-      // Inside Arrival orbit (at beacon center): vertical pillars fade out cleanly
       world.update(
         1 / 60,
         makeFlightState(world.beacon.position.x, world.beacon.position.y, world.beacon.position.z, 46),

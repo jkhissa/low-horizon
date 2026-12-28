@@ -38,4 +38,17 @@ export const worldFactory: WorldFactory = createWorldFactory();
 
 export { EUROPEAN_CITY_META, SIBERIAN_TUNDRA_META, NORTHERN_LEVANT_META };
 export { mulberry32, SeededRNG, fbm2D, fbm2D01, ridge2D } from './prng';
-export { CORRIDOR_HALF_WIDTH } from './terrain';
+export {
+  CORRIDOR_HALF_WIDTH,
+  TERRAIN_SEGS_X,
+  TERRAIN_SEGS_Z,
+  sampleForestDensity,
+} from './terrain';
+export {
+  createTerrainDetailTexture,
+  createFacadeTexture,
+  createRoofTexture,
+  createBuildingAtlasTexture,
+  createWaterRippleTexture,
+  createBaikalIceTexture,
+} from './proceduralTextures';
