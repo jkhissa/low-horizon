@@ -1,8 +1,15 @@
-import type { UICallbacks, UserSettings } from '../../contracts';
+import type { PowerMode, UICallbacks, UserSettings } from '../../contracts';
+
+const POWER_MODE_DESCRIPTIONS: Record<PowerMode, string> = {
+  quality: 'Quality · 60 FPS · DPR ≤ 1.5 · Soft sun shadows · 100% scenic density',
+  balanced: 'Balanced · 60 FPS · DPR ≤ 1.25 · Shadows off · 55% scenic density',
+  eco: 'Eco · 30 FPS cap · DPR ≤ 1.0 · Shadows off · 30% scenic density',
+};
 
 export class PauseModal {
   readonly root: HTMLDivElement;
-  private readonly ecoBtn: HTMLButtonElement;
+  private readonly powerDescEl: HTMLDivElement;
+  private readonly powerBtns: Record<PowerMode, HTMLButtonElement>;
   private readonly invertBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
   private currentSettings: UserSettings;
@@ -27,24 +34,41 @@ export class PauseModal {
       <span class="lh-kicker">P / Esc</span>
     `;
 
-    // Power Mode row
-    const ecoRow = document.createElement('div');
-    ecoRow.className = 'lh-setting-row';
-    ecoRow.innerHTML = `
-      <div>
-        <div class="lh-setting-name">Battery Saver (Eco Mode)</div>
-        <div class="lh-setting-desc">30 FPS cap · DPR ≤ 1.0 · 60% scenic instance density</div>
-      </div>
-    `;
-    this.ecoBtn = document.createElement('button');
-    this.ecoBtn.type = 'button';
-    this.ecoBtn.className = 'lh-toggle-btn';
-    this.ecoBtn.dataset.testid = 'toggle-power-eco';
-    this.ecoBtn.addEventListener('click', () => {
-      const next = this.currentSettings.powerMode === 'eco' ? 'balanced' : 'eco';
-      callbacks.onChangePowerMode(next);
+    // 3-Tier Power Mode row (Quality / Balanced / Eco)
+    const powerRow = document.createElement('div');
+    powerRow.className = 'lh-setting-row lh-setting-row-power';
+
+    const powerMeta = document.createElement('div');
+    const powerName = document.createElement('div');
+    powerName.className = 'lh-setting-name';
+    powerName.textContent = 'Graphics & Power Mode';
+    this.powerDescEl = document.createElement('div');
+    this.powerDescEl.className = 'lh-setting-desc';
+    this.powerDescEl.textContent = POWER_MODE_DESCRIPTIONS[initialSettings.powerMode];
+    powerMeta.append(powerName, this.powerDescEl);
+
+    const segGroup = document.createElement('div');
+    segGroup.className = 'lh-seg-group';
+    segGroup.setAttribute('role', 'group');
+    segGroup.setAttribute('aria-label', 'Power Mode');
+
+    const qualityBtn = createPowerButton('Quality', 'toggle-power-quality', () => {
+      callbacks.onChangePowerMode('quality');
     });
-    ecoRow.appendChild(this.ecoBtn);
+    const balancedBtn = createPowerButton('Balanced', 'toggle-power-balanced', () => {
+      callbacks.onChangePowerMode('balanced');
+    });
+    const ecoBtn = createPowerButton('Eco', 'toggle-power-eco', () => {
+      callbacks.onChangePowerMode('eco');
+    });
+
+    this.powerBtns = {
+      quality: qualityBtn,
+      balanced: balancedBtn,
+      eco: ecoBtn,
+    };
+    segGroup.append(qualityBtn, balancedBtn, ecoBtn);
+    powerRow.append(powerMeta, segGroup);
 
     // Invert Pitch row
     const invertRow = document.createElement('div');
@@ -52,7 +76,7 @@ export class PauseModal {
     invertRow.innerHTML = `
       <div>
         <div class="lh-setting-name">Invert Pitch</div>
-        <div class="lh-setting-desc">Swap W/↑ and S/↓ elevator direction (default: W/↑ nose up)</div>
+        <div class="lh-setting-desc">Swap Shift/↑ and Ctrl/↓ elevator direction (default: Shift/↑ nose up)</div>
       </div>
     `;
     this.invertBtn = document.createElement('button');
@@ -80,15 +104,18 @@ export class PauseModal {
     this.muteBtn.addEventListener('click', () => callbacks.onToggleMute());
     muteRow.appendChild(this.muteBtn);
 
-    // Controls Reference
+    // GTA San Andreas Controls Reference
     const controls = document.createElement('div');
     controls.className = 'lh-controls-grid';
+    controls.dataset.testid = 'pause-controls-grid';
     controls.innerHTML = `
-      <div class="lh-ctrl-item"><span>Pitch</span><span class="lh-ctrl-key">W / S · ↑ / ↓</span></div>
-      <div class="lh-ctrl-item"><span>Bank & Turn</span><span class="lh-ctrl-key">A / D · ← / →</span></div>
-      <div class="lh-ctrl-item"><span>Throttle</span><span class="lh-ctrl-key">Shift/Ctrl · Q/E</span></div>
+      <div class="lh-ctrl-item"><span>Throttle</span><span class="lh-ctrl-key">W / S</span></div>
+      <div class="lh-ctrl-item"><span>Pitch</span><span class="lh-ctrl-key">Shift / Ctrl · ↑ / ↓</span></div>
+      <div class="lh-ctrl-item"><span>Roll (360°)</span><span class="lh-ctrl-key">A / D · ← / →</span></div>
+      <div class="lh-ctrl-item"><span>Rudder / Yaw</span><span class="lh-ctrl-key">Q / E</span></div>
       <div class="lh-ctrl-item"><span>Camera View</span><span class="lh-ctrl-key">C</span></div>
       <div class="lh-ctrl-item"><span>Mute Audio</span><span class="lh-ctrl-key">M</span></div>
+      <div class="lh-ctrl-item"><span>Pause</span><span class="lh-ctrl-key">P / Esc</span></div>
       <div class="lh-ctrl-item"><span>Quick Restart</span><span class="lh-ctrl-key">R</span></div>
     `;
 
@@ -118,7 +145,7 @@ export class PauseModal {
     hangarBtn.addEventListener('click', () => callbacks.onBackToHangar());
 
     actions.append(resumeBtn, restartBtn, hangarBtn);
-    card.append(header, ecoRow, invertRow, muteRow, controls, actions);
+    card.append(header, powerRow, invertRow, muteRow, controls, actions);
     this.root.appendChild(card);
 
     this.updateSettings(initialSettings);
@@ -131,10 +158,15 @@ export class PauseModal {
   updateSettings(settings: Readonly<UserSettings>): void {
     this.currentSettings = { ...settings };
 
-    const isEco = settings.powerMode === 'eco';
-    this.ecoBtn.textContent = isEco ? 'Eco · 30 FPS' : 'Balanced · 60';
-    this.ecoBtn.classList.toggle('is-on', isEco);
-    this.ecoBtn.setAttribute('aria-pressed', String(isEco));
+    const modes: readonly PowerMode[] = ['quality', 'balanced', 'eco'];
+    for (const mode of modes) {
+      const active = settings.powerMode === mode;
+      const btn = this.powerBtns[mode];
+      btn.classList.toggle('is-on', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    this.powerDescEl.textContent =
+      POWER_MODE_DESCRIPTIONS[settings.powerMode] ?? POWER_MODE_DESCRIPTIONS.quality;
 
     this.invertBtn.textContent = settings.invertPitch ? 'Inverted' : 'Standard';
     this.invertBtn.classList.toggle('is-on', settings.invertPitch);
@@ -144,4 +176,14 @@ export class PauseModal {
     this.muteBtn.classList.toggle('is-on', !settings.muted);
     this.muteBtn.setAttribute('aria-pressed', String(settings.muted));
   }
+}
+
+function createPowerButton(label: string, testId: string, onClick: () => void): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'lh-seg-btn';
+  btn.dataset.testid = testId;
+  btn.textContent = label;
+  btn.addEventListener('click', onClick);
+  return btn;
 }

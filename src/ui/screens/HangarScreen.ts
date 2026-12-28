@@ -56,7 +56,10 @@ export class HangarScreen {
       const speedPct = Math.min(100, Math.round((cfg.cruiseSpeed / maxCruise) * 100));
       // Tighter turn & strong self-leveling represent agility/forgiveness
       const agilityPct = cfg.id === 'an2' ? 92 : 68;
-      const climbPct = Math.min(100, Math.round((cfg.maxPitchRad / 0.7) * 100));
+      const climbPct = Math.min(
+        100,
+        Math.round(((cfg.maxPitchRad ?? (cfg.id === 'mig29' ? 0.65 : 0.5)) / 0.7) * 100),
+      );
 
       card.innerHTML = `
         <div class="lh-aircraft-card-top">
@@ -113,7 +116,8 @@ export class HangarScreen {
 
     const hint = document.createElement('div');
     hint.className = 'lh-controls-hint';
-    hint.textContent = 'W/S Pitch · A/D Bank · Shift/Ctrl Throttle · C Camera · M Mute';
+    hint.textContent =
+      'W/S Throttle · Shift/Ctrl (↑/↓) Pitch · A/D (←/→) Roll 360° · Q/E Yaw · C Camera · M Mute';
 
     actions.append(confirmBtn, hint);
     bottom.append(grid, actions);
