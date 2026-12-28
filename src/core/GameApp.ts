@@ -72,7 +72,7 @@ export class GameApp {
   private readonly rewindBuffer = new RewindBuffer(300);
 
   private readonly settings: UserSettings = {
-    powerMode: 'balanced',
+    powerMode: 'quality',
     invertPitch: false,
     muted: false,
     cameraMode: 'chase',
@@ -92,7 +92,10 @@ export class GameApp {
   private lastCrashReason: SurfaceType = 'ground';
 
   // Reusable zero-GC structs
-  private readonly scratchInput: FlightInput = { pitch: 0, roll: 0, throttleDelta: 0 };
+  private readonly scratchInput: FlightInput = { pitch: 0, roll: 0, yaw: 0, throttleDelta: 0 };
+  private readonly scratchQuat = new THREE.Quaternion();
+  private readonly scratchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly scratchForward = new THREE.Vector3(0, 0, -1);
   private readonly scratchAudioParams: AudioFlightParams = {
     speedNorm: 0,
     throttle: 0,
@@ -132,7 +135,7 @@ export class GameApp {
     skimming: false,
     corridorWarning: false,
     cameraMode: 'chase',
-    powerMode: 'balanced',
+    powerMode: 'quality',
     muted: false,
     fps: 0,
   };
@@ -190,11 +193,12 @@ export class GameApp {
     this.uiController = deps.uiController;
     this.enableWindowDebugHook = deps.enableWindowDebugHook ?? true;
 
-    this.ownsRenderer = !deps.rendererHost;
-    this.renderer = deps.rendererHost ?? new RendererHost(deps.canvas);
-
     this.ownsPowerManager = !deps.powerManager;
     this.powerManager = deps.powerManager ?? new PowerManager(this.settings.powerMode);
+    this.settings.powerMode = this.powerManager.getMode();
+
+    this.ownsRenderer = !deps.rendererHost;
+    this.renderer = deps.rendererHost ?? new RendererHost(deps.canvas, this.settings.powerMode);
 
     this.ownsInputManager = !deps.inputManager;
     this.inputManager = deps.inputManager ?? new InputManager();
@@ -213,6 +217,7 @@ export class GameApp {
         this.renderer.applyPowerProfile(profile);
         if (this.activeWorld) {
           this.activeWorld.setDensityScale(profile.densityScale);
+          this.syncShadowAnchor();
         }
         this.entityManager.setDensityScale(profile.densityScale);
         this.uiController.updateSettings(this.settings);
@@ -427,15 +432,22 @@ export class GameApp {
     if (this.flightState.position.y < surfaceY + 25) {
       this.flightState.position.y = surfaceY + 25;
     }
-    if (this.flightState.pitch < 0.04) {
-      this.flightState.pitch = 0.04;
-    }
+    // Reset attitude to upright safe climb (DESIGN_V2 §3.2)
+    this.flightState.pitch = Math.max(0.06, this.flightState.pitch);
+    this.flightState.roll = 0;
 
-    // Recompute velocity to stay consistent with clamped pitch
-    const cosP = Math.cos(this.flightState.pitch);
-    this.flightState.velocity.x = -Math.sin(this.flightState.yaw) * cosP * this.flightState.speed;
-    this.flightState.velocity.y = Math.sin(this.flightState.pitch) * this.flightState.speed;
-    this.flightState.velocity.z = -Math.cos(this.flightState.yaw) * cosP * this.flightState.speed;
+    this.scratchEuler.set(this.flightState.pitch, this.flightState.yaw, 0, 'YXZ');
+    this.scratchQuat.setFromEuler(this.scratchEuler).normalize();
+    this.flightState.quaternion.x = this.scratchQuat.x;
+    this.flightState.quaternion.y = this.scratchQuat.y;
+    this.flightState.quaternion.z = this.scratchQuat.z;
+    this.flightState.quaternion.w = this.scratchQuat.w;
+
+    // Recompute velocity to stay consistent with upright safe climb orientation
+    this.scratchForward.set(0, 0, -1).applyQuaternion(this.scratchQuat);
+    this.flightState.velocity.x = this.scratchForward.x * this.flightState.speed;
+    this.flightState.velocity.y = this.scratchForward.y * this.flightState.speed;
+    this.flightState.velocity.z = this.scratchForward.z * this.flightState.speed;
     this.flightState.agl = Math.max(0, this.flightState.position.y - surfaceY);
     this.flightState.skimming = this.flightState.agl <= 25;
 
@@ -448,6 +460,7 @@ export class GameApp {
     );
 
     this.syncAircraftTransform(0);
+    this.syncShadowAnchor();
     this.cameraController.snapToChase(
       this.renderer.camera,
       this.flightState,
@@ -668,6 +681,7 @@ export class GameApp {
           this.flightState.position.z,
         );
         this.syncAircraftTransform(dt);
+        this.syncShadowAnchor();
         this.activeWorld.update(
           dt,
           this.flightState,
@@ -702,6 +716,7 @@ export class GameApp {
         this.flightState,
         this.renderer.scene.fog instanceof THREE.Fog ? this.renderer.scene.fog : null,
       );
+      this.syncShadowAnchor();
       this.updateEntities(dt);
       this.cameraController.updateOrbit(
         this.renderer.camera,
@@ -850,6 +865,7 @@ export class GameApp {
     );
 
     this.syncAircraftTransform(0);
+    this.syncShadowAnchor();
     this.cameraController.snapToChase(
       this.renderer.camera,
       this.flightState,
@@ -865,16 +881,33 @@ export class GameApp {
       this.flightState.position.y,
       this.flightState.position.z,
     );
-    this.activeAircraftVisual.root.rotation.set(
-      this.flightState.pitch,
-      this.flightState.yaw,
-      -this.flightState.roll,
-      'YXZ',
+    this.activeAircraftVisual.root.quaternion.set(
+      this.flightState.quaternion.x,
+      this.flightState.quaternion.y,
+      this.flightState.quaternion.z,
+      this.flightState.quaternion.w,
     );
     this.activeAircraftVisual.update(
       dt,
       this.flightState,
       this.settings.cameraMode === 'cockpit',
+    );
+  }
+
+  private syncShadowAnchor(): void {
+    if (!this.activeWorld || !this.flightState) return;
+    const q = this.flightState.quaternion;
+    this.scratchQuat.set(q.x, q.y, q.z, q.w);
+    if (this.scratchQuat.lengthSq() > 1e-8) {
+      this.scratchQuat.normalize();
+    } else {
+      this.scratchQuat.identity();
+    }
+    this.scratchForward.set(0, 0, -1).applyQuaternion(this.scratchQuat);
+    this.renderer.updateShadowAnchor(
+      this.flightState.position,
+      this.scratchForward,
+      this.activeWorld.atmosphere.sunDirection,
     );
   }
 
@@ -999,7 +1032,7 @@ export class GameApp {
     }
     if (this.activeAircraftVisual) {
       this.activeAircraftVisual.root.position.set(0, 0.8, 0);
-      this.activeAircraftVisual.root.rotation.set(0, 0, 0, 'YXZ');
+      this.activeAircraftVisual.root.quaternion.identity();
       this.activeAircraftVisual.cockpitFrame.visible = false;
     }
   }
@@ -1101,6 +1134,11 @@ export class GameApp {
       teleportToCrash: () => this.teleportToCrash(),
       setPowerMode: (mode) => this.setPowerMode(mode),
       setCameraMode: (mode) => this.setCameraMode(mode),
+      getCameraUp: () => ({
+        x: this.renderer.camera.up.x,
+        y: this.renderer.camera.up.y,
+        z: this.renderer.camera.up.z,
+      }),
     };
   }
 }

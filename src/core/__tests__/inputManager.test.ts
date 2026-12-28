@@ -40,20 +40,34 @@ function createMockWindow() {
   return { win: win as unknown as Window, fireKey, fireBlur };
 }
 
-describe('InputManager', () => {
-  it('maps W/ArrowUp to nose up (+1) by default and flips when invertPitch is true', () => {
+describe('InputManager (GTA San Andreas controls)', () => {
+  it('maps Shift/ArrowUp to nose up (+1) and Ctrl/ArrowDown to nose down (-1), respecting invertPitch', () => {
     const { win, fireKey } = createMockWindow();
     const input = new InputManager();
     input.attach(win);
 
-    const out: FlightInput = { pitch: 0, roll: 0, throttleDelta: 0 };
+    const out: FlightInput = { pitch: 0, roll: 0, yaw: 0, throttleDelta: 0 };
 
-    fireKey('keydown', 'KeyW');
+    fireKey('keydown', 'ShiftLeft');
     input.sampleFlightInput(false, out);
     expect(out.pitch).toBe(1);
     input.sampleFlightInput(true, out);
     expect(out.pitch).toBe(-1);
-    fireKey('keyup', 'KeyW');
+    fireKey('keyup', 'ShiftLeft');
+
+    fireKey('keydown', 'ControlRight');
+    input.sampleFlightInput(false, out);
+    expect(out.pitch).toBe(-1);
+    input.sampleFlightInput(true, out);
+    expect(out.pitch).toBe(1);
+    fireKey('keyup', 'ControlRight');
+
+    fireKey('keydown', 'ArrowUp');
+    input.sampleFlightInput(false, out);
+    expect(out.pitch).toBe(1);
+    input.sampleFlightInput(true, out);
+    expect(out.pitch).toBe(-1);
+    fireKey('keyup', 'ArrowUp');
 
     fireKey('keydown', 'ArrowDown');
     input.sampleFlightInput(false, out);
@@ -65,7 +79,48 @@ describe('InputManager', () => {
     input.detach();
   });
 
-  it('samples roll, throttle, blur reset, and discrete actions without repeat fire', () => {
+  it('maps W/S to throttle, A/D and Left/Right to roll, and Q/E to yaw/rudder', () => {
+    const { win, fireKey } = createMockWindow();
+    const input = new InputManager();
+    input.attach(win);
+
+    const out: FlightInput = { pitch: 0, roll: 0, yaw: 0, throttleDelta: 0 };
+
+    fireKey('keydown', 'KeyW');
+    input.sampleFlightInput(false, out);
+    expect(out.throttleDelta).toBe(1);
+    expect(out.pitch).toBe(0);
+    fireKey('keyup', 'KeyW');
+
+    fireKey('keydown', 'KeyS');
+    input.sampleFlightInput(false, out);
+    expect(out.throttleDelta).toBe(-1);
+    fireKey('keyup', 'KeyS');
+
+    fireKey('keydown', 'KeyA');
+    input.sampleFlightInput(false, out);
+    expect(out.roll).toBe(-1);
+    fireKey('keyup', 'KeyA');
+
+    fireKey('keydown', 'ArrowRight');
+    input.sampleFlightInput(false, out);
+    expect(out.roll).toBe(1);
+    fireKey('keyup', 'ArrowRight');
+
+    fireKey('keydown', 'KeyQ');
+    input.sampleFlightInput(false, out);
+    expect(out.yaw).toBe(-1);
+    fireKey('keyup', 'KeyQ');
+
+    fireKey('keydown', 'KeyE');
+    input.sampleFlightInput(false, out);
+    expect(out.yaw).toBe(1);
+    fireKey('keyup', 'KeyE');
+
+    input.detach();
+  });
+
+  it('clears all keys including Shift/Ctrl on blur and fires discrete actions without repeat', () => {
     const { win, fireKey, fireBlur } = createMockWindow();
     const input = new InputManager();
     input.attach(win);
@@ -73,18 +128,18 @@ describe('InputManager', () => {
     const actions: string[] = [];
     input.onAction((a) => actions.push(a));
 
-    const out: FlightInput = { pitch: 0, roll: 0, throttleDelta: 0 };
+    const out: FlightInput = { pitch: 0, roll: 0, yaw: 0, throttleDelta: 0 };
 
     fireKey('keydown', 'KeyD');
+    fireKey('keydown', 'KeyW');
     fireKey('keydown', 'ShiftLeft');
+    fireKey('keydown', 'KeyE');
     input.sampleFlightInput(false, out);
-    expect(out.roll).toBe(1);
-    expect(out.throttleDelta).toBe(1);
+    expect(out).toEqual({ pitch: 1, roll: 1, yaw: 1, throttleDelta: 1 });
 
     fireBlur();
     input.sampleFlightInput(false, out);
-    expect(out.roll).toBe(0);
-    expect(out.throttleDelta).toBe(0);
+    expect(out).toEqual({ pitch: 0, roll: 0, yaw: 0, throttleDelta: 0 });
 
     fireKey('keydown', 'KeyC', false);
     fireKey('keydown', 'KeyC', true); // repeat ignored

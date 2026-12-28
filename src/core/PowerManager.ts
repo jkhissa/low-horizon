@@ -6,19 +6,32 @@ import type {
 } from '../contracts';
 
 export const POWER_PROFILES: Readonly<Record<PowerMode, PowerProfile>> = {
+  quality: {
+    mode: 'quality',
+    maxDpr: 1.5,
+    targetFps: 60,
+    minFrameIntervalMs: 0,
+    densityScale: 1.0,
+    shadowsEnabled: true,
+    shadowMapSize: 2048,
+  },
   balanced: {
     mode: 'balanced',
     maxDpr: 1.25,
     targetFps: 60,
     minFrameIntervalMs: 0,
-    densityScale: 1.0,
+    densityScale: 0.55,
+    shadowsEnabled: false,
+    shadowMapSize: 0,
   },
   eco: {
     mode: 'eco',
     maxDpr: 1.0,
     targetFps: 30,
     minFrameIntervalMs: 33.33,
-    densityScale: 0.6,
+    densityScale: 0.3,
+    shadowsEnabled: false,
+    shadowMapSize: 0,
   },
 };
 
@@ -55,7 +68,7 @@ export class PowerManager implements IPowerManager {
     }
   };
 
-  constructor(initialMode: PowerMode = 'balanced', doc?: Document | null) {
+  constructor(initialMode: PowerMode = 'quality', doc?: Document | null) {
     this.mode = initialMode;
     this.doc = doc !== undefined ? doc : (typeof document !== 'undefined' ? document : null);
     this.hidden = Boolean(this.doc?.hidden);

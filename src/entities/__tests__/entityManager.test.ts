@@ -51,6 +51,7 @@ function makeFlightState(pos: Vec3): FlightState {
   return {
     position: { ...pos },
     velocity: { x: 0, y: 0, z: -80 },
+    quaternion: { x: 0, y: 0, z: 0, w: 1 },
     yaw: 0,
     pitch: 0,
     roll: 0,
