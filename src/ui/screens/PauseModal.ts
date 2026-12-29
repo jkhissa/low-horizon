@@ -117,6 +117,8 @@ export class PauseModal {
       <div class="lh-ctrl-item"><span>Mute Audio</span><span class="lh-ctrl-key">M</span></div>
       <div class="lh-ctrl-item"><span>Pause</span><span class="lh-ctrl-key">P / Esc</span></div>
       <div class="lh-ctrl-item"><span>Quick Restart</span><span class="lh-ctrl-key">R</span></div>
+      <div class="lh-ctrl-item lh-ctrl-item-wide lh-ctrl-divider"><span>Orbit &amp; Zoom Camera (360° mid-flight)</span><span class="lh-ctrl-key">Mouse Drag / Wheel</span></div>
+      <div class="lh-ctrl-item lh-ctrl-item-wide"><span>Reset Camera Behind Plane</span><span class="lh-ctrl-key">V / Double-Click</span></div>
     `;
 
     // Action buttons

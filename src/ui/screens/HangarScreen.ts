@@ -116,8 +116,10 @@ export class HangarScreen {
 
     const hint = document.createElement('div');
     hint.className = 'lh-controls-hint';
-    hint.textContent =
-      'W/S Throttle · Shift/Ctrl (↑/↓) Pitch · A/D (←/→) Roll 360° · Q/E Yaw · C Camera · M Mute';
+    hint.innerHTML = `
+      <span class="lh-controls-hint-line">W/S Throttle · Shift/Ctrl (↑/↓) Pitch · A/D (←/→) Roll 360° · Q/E Yaw</span>
+      <span class="lh-controls-hint-line">Mouse Drag / Wheel Orbit &amp; Zoom · V / Double-Click Reset Cam · C View · M Mute</span>
+    `;
 
     actions.append(confirmBtn, hint);
     bottom.append(grid, actions);
