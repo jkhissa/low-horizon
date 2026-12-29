@@ -132,7 +132,7 @@ export function buildRoadNetworkMesh(
     const { pts, dist } = resamplePolyline(road.points, step);
     if (pts.length < 2) continue;
     const halfW = road.width * 0.5;
-    const cross = Math.max(1, Math.ceil(road.width / 4));
+    const cross = Math.max(1, Math.ceil(road.width / 6));
     const tile = road.tileLengthM ?? road.width * 2.2;
     const off = road.heightOffset ?? ROAD_HEIGHT_OFFSET_M;
     const { u0, u1 } = roadStripU(road.strip);

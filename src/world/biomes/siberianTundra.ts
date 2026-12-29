@@ -16,6 +16,7 @@ import {
   ColoredGeometryPart,
   composePartMatrix,
   createShuffledInstancedMesh,
+  createSpatialChunkedInstancedMesh,
   DensityHandle,
   disposeObject3D,
   InstancePlacement,
@@ -854,7 +855,7 @@ export function createSiberianTundraWorld(): BiomeWorld {
     baseRadius: 1.15,
     bareTrunk: 0.14,
     snowHex: 0xe2edf8,
-    radial: 7,
+    radial: 5,
   });
   const snowPineGeom = buildConiferTreeGeometry({
     seed: SEED + 52,
@@ -865,7 +866,7 @@ export function createSiberianTundraWorld(): BiomeWorld {
     baseRadius: 1.08,
     bareTrunk: 0.18,
     snowHex: 0xe8f2fc,
-    radial: 7,
+    radial: 5,
   });
   const larchGeom = buildConiferTreeGeometry({
     seed: SEED + 53,
@@ -876,23 +877,31 @@ export function createSiberianTundraWorld(): BiomeWorld {
     baseRadius: 0.96,
     bareTrunk: 0.16,
     snowHex: 0xedf3f9,
-    radial: 6,
+    radial: 5,
   });
 
-  const spruceHandle = createShuffledInstancedMesh(spruceGeom, taigaMat, sprucePlacements, rng, 'sib-taiga-spruce', {
+  const spruceHandles = createSpatialChunkedInstancedMesh(spruceGeom, taigaMat, sprucePlacements, rng, 'sib-taiga-spruce', {
     castShadow: true,
     receiveShadow: false,
+    chunksX: 2,
+    chunksZ: 4,
   });
-  const snowPineHandle = createShuffledInstancedMesh(snowPineGeom, taigaMat, snowPinePlacements, rng, 'sib-taiga-pine', {
+  const snowPineHandles = createSpatialChunkedInstancedMesh(snowPineGeom, taigaMat, snowPinePlacements, rng, 'sib-taiga-pine', {
     castShadow: true,
     receiveShadow: false,
+    chunksX: 2,
+    chunksZ: 4,
   });
-  const larchHandle = createShuffledInstancedMesh(larchGeom, taigaMat, larchPlacements, rng, 'sib-taiga-larch', {
+  const larchHandles = createSpatialChunkedInstancedMesh(larchGeom, taigaMat, larchPlacements, rng, 'sib-taiga-larch', {
     castShadow: false,
     receiveShadow: false,
+    chunksX: 2,
+    chunksZ: 3,
   });
-  densityHandles.push(spruceHandle, snowPineHandle, larchHandle);
-  root.add(spruceHandle.mesh, snowPineHandle.mesh, larchHandle.mesh);
+  for (const h of [...spruceHandles, ...snowPineHandles, ...larchHandles]) {
+    densityHandles.push(h);
+    root.add(h.mesh);
+  }
 
   // 9. Point B Lakeside Lighthouse & Research Outpost (2 draw calls: structure + glowing lantern)
   const oy = OUTPOST_PAD_Y;

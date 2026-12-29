@@ -15,7 +15,7 @@ import {
   applyDensityScale,
   ColoredGeometryPart,
   composePartMatrix,
-  createShuffledInstancedMesh,
+  createSpatialChunkedInstancedMesh,
   DensityHandle,
   disposeObject3D,
   InstancePlacement,
@@ -814,7 +814,7 @@ export function createEuropeanCityWorld(): BiomeWorld {
     roughness: 0.88,
     fallbackHex: 0x7d766c,
     skip: (x, z) => Math.abs(x - europeanRiverCenterX(z)) < 68 || sampleTerrainHeight(x, z) < 3.5,
-    stepM: 8,
+    stepM: 12,
   });
   root.add(roadNetworkMesh);
 
@@ -953,7 +953,7 @@ export function createEuropeanCityWorld(): BiomeWorld {
   const slateAtlas = createBuildingAtlasTexture('european', 'slate', SEED + 302);
   const cornerAtlas = createBuildingAtlasTexture('european', 'terracotta', SEED + 303);
 
-  const terracottaHandle = createShuffledInstancedMesh(
+  const terracottaHandles = createSpatialChunkedInstancedMesh(
     buildTerracottaTownhouseGeometry(),
     new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -964,9 +964,9 @@ export function createEuropeanCityWorld(): BiomeWorld {
     terracottaPlacements,
     rng,
     'eu-houses-terracotta',
-    { castShadow: true, receiveShadow: true },
+    { castShadow: true, receiveShadow: true, chunksX: 1, chunksZ: 4 },
   );
-  const slateHandle = createShuffledInstancedMesh(
+  const slateHandles = createSpatialChunkedInstancedMesh(
     buildSlateMansardGeometry(),
     new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -977,9 +977,9 @@ export function createEuropeanCityWorld(): BiomeWorld {
     slatePlacements,
     rng,
     'eu-houses-slate',
-    { castShadow: true, receiveShadow: true },
+    { castShadow: true, receiveShadow: true, chunksX: 1, chunksZ: 4 },
   );
-  const cornerHandle = createShuffledInstancedMesh(
+  const cornerHandles = createSpatialChunkedInstancedMesh(
     buildHippedCornerBuildingGeometry(),
     new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -990,10 +990,12 @@ export function createEuropeanCityWorld(): BiomeWorld {
     cornerPlacements,
     rng,
     'eu-houses-corner',
-    { castShadow: true, receiveShadow: true },
+    { castShadow: true, receiveShadow: true, chunksX: 1, chunksZ: 4 },
   );
-  densityHandles.push(terracottaHandle, slateHandle, cornerHandle);
-  root.add(terracottaHandle.mesh, slateHandle.mesh, cornerHandle.mesh);
+  for (const h of [...terracottaHandles, ...slateHandles, ...cornerHandles]) {
+    densityHandles.push(h);
+    root.add(h.mesh);
+  }
 
   // 9. Doubled Tree Density: Organic Multi-Part Woodlands + Boulevard & Courtyard Trees (~11,000 trees)
   const oakPlacements: InstancePlacement[] = [];
@@ -1125,20 +1127,28 @@ export function createEuropeanCityWorld(): BiomeWorld {
     gnarl: 0.03,
   });
 
-  const oakHandle = createShuffledInstancedMesh(oakGeom, treeMat, oakPlacements, rng, 'eu-trees-oak', {
+  const oakHandles = createSpatialChunkedInstancedMesh(oakGeom, treeMat, oakPlacements, rng, 'eu-trees-oak', {
     castShadow: true,
     receiveShadow: false,
+    chunksX: 2,
+    chunksZ: 4,
   });
-  const mapleHandle = createShuffledInstancedMesh(mapleGeom, treeMat, maplePlacements, rng, 'eu-trees-maple', {
+  const mapleHandles = createSpatialChunkedInstancedMesh(mapleGeom, treeMat, maplePlacements, rng, 'eu-trees-maple', {
     castShadow: true,
     receiveShadow: false,
+    chunksX: 2,
+    chunksZ: 3,
   });
-  const poplarHandle = createShuffledInstancedMesh(poplarGeom, treeMat, poplarPlacements, rng, 'eu-trees-poplar', {
+  const poplarHandles = createSpatialChunkedInstancedMesh(poplarGeom, treeMat, poplarPlacements, rng, 'eu-trees-poplar', {
     castShadow: false,
     receiveShadow: false,
+    chunksX: 2,
+    chunksZ: 3,
   });
-  densityHandles.push(oakHandle, mapleHandle, poplarHandle);
-  root.add(oakHandle.mesh, mapleHandle.mesh, poplarHandle.mesh);
+  for (const h of [...oakHandles, ...mapleHandles, ...poplarHandles]) {
+    densityHandles.push(h);
+    root.add(h.mesh);
+  }
 
   // 10. Point A Riverside Meadow Airstrip Marker (1 draw call)
   const stripY = sampleTerrainHeight(125, -20);

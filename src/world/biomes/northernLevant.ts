@@ -16,6 +16,7 @@ import {
   ColoredGeometryPart,
   composePartMatrix,
   createShuffledInstancedMesh,
+  createSpatialChunkedInstancedMesh,
   DensityHandle,
   disposeObject3D,
   InstancePlacement,
@@ -395,7 +396,7 @@ function buildLevantStuccoHouseGeometry(): THREE.BufferGeometry {
     },
     // Cobalt Mediterranean dome atop the pavilion
     {
-      geometry: new THREE.SphereGeometry(0.26, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2),
+      geometry: new THREE.SphereGeometry(0.26, 7, 4, 0, Math.PI * 2, 0, Math.PI / 2),
       color: 0x3b7ea8,
       matrix: composePartMatrix(-0.14, 1.29, -0.14),
       uvRect: ATLAS_WALL_UV,
@@ -476,7 +477,7 @@ function buildWadiStoneHouseGeometry(): THREE.BufferGeometry {
       uvRect: ATLAS_WALL_UV,
     },
     {
-      geometry: new THREE.SphereGeometry(0.28, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2),
+      geometry: new THREE.SphereGeometry(0.28, 7, 4, 0, Math.PI * 2, 0, Math.PI / 2),
       color: 0xdec296,
       matrix: composePartMatrix(-0.14, 0.91, 0.14),
       uvRect: ATLAS_WALL_UV,
@@ -986,20 +987,28 @@ export function createNorthernLevantWorld(): BiomeWorld {
     gnarl: 0.14,
   });
 
-  const cedarHandle = createShuffledInstancedMesh(cedarGeom, forestMat, cedarPlacements, rng, 'lev-cedars', {
+  const cedarHandles = createSpatialChunkedInstancedMesh(cedarGeom, forestMat, cedarPlacements, rng, 'lev-cedars', {
     castShadow: true,
     receiveShadow: false,
+    chunksX: 2,
+    chunksZ: 4,
   });
-  const pineHandle = createShuffledInstancedMesh(medPineGeom, forestMat, pinePlacements, rng, 'lev-pines', {
+  const pineHandles = createSpatialChunkedInstancedMesh(medPineGeom, forestMat, pinePlacements, rng, 'lev-pines', {
     castShadow: true,
     receiveShadow: false,
+    chunksX: 2,
+    chunksZ: 4,
   });
-  const oliveHandle = createShuffledInstancedMesh(oliveGeom, forestMat, olivePlacements, rng, 'lev-olive-groves', {
+  const oliveHandles = createSpatialChunkedInstancedMesh(oliveGeom, forestMat, olivePlacements, rng, 'lev-olive-groves', {
     castShadow: false,
     receiveShadow: false,
+    chunksX: 2,
+    chunksZ: 2,
   });
-  densityHandles.push(cedarHandle, pineHandle, oliveHandle);
-  root.add(cedarHandle.mesh, pineHandle.mesh, oliveHandle.mesh);
+  for (const h of [...cedarHandles, ...pineHandles, ...oliveHandles]) {
+    densityHandles.push(h);
+    root.add(h.mesh);
+  }
 
   // 7. Zone 2 — Three Fuller Clustered Wadi Oasis Stone Villages + Spring Pools & Palms (2 draw calls)
   const wadiVillagePlacements: InstancePlacement[] = [];

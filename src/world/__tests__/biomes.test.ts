@@ -75,6 +75,20 @@ function extractInstancePositions(mesh: THREE.InstancedMesh): Array<{ x: number;
   return out;
 }
 
+function extractInstancePositionsByPrefix(
+  root: THREE.Object3D,
+  prefix: string,
+): Array<{ x: number; y: number; z: number }> {
+  const out: Array<{ x: number; y: number; z: number }> = [];
+  root.traverse((o) => {
+    const im = o as THREE.InstancedMesh;
+    if (im.isInstancedMesh && (im.name === prefix || im.name.startsWith(`${prefix}-`))) {
+      out.push(...extractInstancePositions(im));
+    }
+  });
+  return out;
+}
+
 function medianNearestNeighborDistXZ(
   pts: readonly { x: number; z: number }[],
   sampleLimit = pts.length,
@@ -328,6 +342,23 @@ describe('world biomes, procedural textures, roads, settlements, forests & budge
         expect(totalTreesQuality).toBeGreaterThanOrEqual(9500);
         expect(totalTreesQuality).toBeGreaterThanOrEqual(MIN_TREES_QUALITY[biomeId]);
 
+        // Spatial chunking keeps forest meshes frustum-culled and total triangles lean (<= 1.6M whole-world)
+        expect(treeMeshes.length).toBeGreaterThanOrEqual(12);
+        let wholeWorldTris = 0;
+        for (const tm of treeMeshes) {
+          expect(tm.frustumCulled).toBe(true);
+          expect(tm.boundingSphere).not.toBeNull();
+        }
+        world.root.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh || !m.visible) return;
+          const idx = m.geometry.getIndex();
+          const base = idx ? idx.count / 3 : m.geometry.getAttribute('position').count / 3;
+          const im = o as THREE.InstancedMesh;
+          wholeWorldTris += base * (im.isInstancedMesh ? im.count : 1);
+        });
+        expect(wholeWorldTris).toBeLessThanOrEqual(1600000);
+
         // Verify Balanced (0.55) and Eco (0.30) density scaling
         const fullCounts = decorativeMeshes.map((m) => m.count);
 
@@ -423,13 +454,10 @@ describe('world biomes, procedural textures, roads, settlements, forests & budge
     try {
       // European planned dense courtyard blocks + stone river quays + paved street grid
       expect(eu.root.getObjectByName('eu-river-quays')).toBeDefined();
-      const euTerr = eu.root.getObjectByName('eu-houses-terracotta') as THREE.InstancedMesh;
-      const euSlate = eu.root.getObjectByName('eu-houses-slate') as THREE.InstancedMesh;
-      const euCorner = eu.root.getObjectByName('eu-houses-corner') as THREE.InstancedMesh;
       const euPts = [
-        ...extractInstancePositions(euTerr),
-        ...extractInstancePositions(euSlate),
-        ...extractInstancePositions(euCorner),
+        ...extractInstancePositionsByPrefix(eu.root, 'eu-houses-terracotta'),
+        ...extractInstancePositionsByPrefix(eu.root, 'eu-houses-slate'),
+        ...extractInstancePositionsByPrefix(eu.root, 'eu-houses-corner'),
       ];
       expect(euPts.length).toBeGreaterThanOrEqual(2400);
       expect(medianNearestNeighborDistXZ(euPts, 450)).toBeLessThanOrEqual(24);

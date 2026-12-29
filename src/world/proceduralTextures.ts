@@ -690,18 +690,8 @@ export function createWaterRippleTexture(
   const { ctx } = albedo;
   const bctx = bump.ctx;
 
-  // Base water palette
-  const grad = ctx.createLinearGradient(0, 0, size, size);
-  if (style === 'sea') {
-    grad.addColorStop(0, '#1e8aa3');
-    grad.addColorStop(0.5, '#26a0b8');
-    grad.addColorStop(1, '#1d839c');
-  } else {
-    grad.addColorStop(0, '#446e82');
-    grad.addColorStop(0.5, '#4e7c90');
-    grad.addColorStop(1, '#41697c');
-  }
-  ctx.fillStyle = grad;
+  // Seamless periodic base water palette (uniform edges prevent any tile seam at x=0 / y=0)
+  ctx.fillStyle = style === 'sea' ? '#2295ae' : '#487488';
   ctx.fillRect(0, 0, size, size);
 
   bctx.fillStyle = '#808080';
@@ -727,19 +717,28 @@ export function createWaterRippleTexture(
     fillWrappedEllipse(bctx, size, cx, cy, rx, ry, rot);
   }
 
-  // Fine shimmering ripple filaments
+  // Fine shimmering ripple filaments (wrapped across tile borders so zero vertical/horizontal seams)
   for (let i = 0; i < 320; i++) {
     const x = rng.range(0, size);
     const y = rng.range(0, size);
     const len = rng.range(14, 42);
+    const dy = rng.range(-3, 3);
     ctx.strokeStyle = style === 'sea'
       ? 'rgba(222, 250, 255, 0.22)'
       : 'rgba(255, 236, 202, 0.18)';
     ctx.lineWidth = rng.range(0.8, 1.8);
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + len, y + rng.range(-3, 3));
-    ctx.stroke();
+    for (const ox of [-size, 0, size]) {
+      const sx = x + ox;
+      if (sx + len < 0 || sx > size) continue;
+      for (const oy of [-size, 0, size]) {
+        const sy = y + oy;
+        if (sy + 4 < 0 || sy - 4 > size) continue;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx + len, sy + dy);
+        ctx.stroke();
+      }
+    }
   }
 
   return {
@@ -763,12 +762,8 @@ export function createBaikalIceTexture(seed: number): TexturePair {
   const { ctx } = albedo;
   const bctx = bump.ctx;
 
-  // Deep translucent cobalt-turquoise frozen lake base
-  const grad = ctx.createLinearGradient(0, 0, size, size);
-  grad.addColorStop(0, '#72a8c9');
-  grad.addColorStop(0.48, '#8dc1de');
-  grad.addColorStop(1, '#6a9ec2');
-  ctx.fillStyle = grad;
+  // Deep translucent cobalt-turquoise frozen lake base (seamless uniform base)
+  ctx.fillStyle = '#7bb2d1';
   ctx.fillRect(0, 0, size, size);
 
   bctx.fillStyle = '#808080';
