@@ -5,6 +5,19 @@ import type {
 } from '../contracts';
 
 type ActionListener = (action: DiscreteAction) => void;
+type OrbitDragListener = (deltaYawRad: number, deltaPitchRad: number) => void;
+type OrbitZoomListener = (deltaY: number) => void;
+type OrbitResetListener = () => void;
+
+export interface CameraOrbitListeners {
+  onDrag: OrbitDragListener;
+  onZoom: OrbitZoomListener;
+  onReset: OrbitResetListener;
+  isOrbitActive: () => boolean;
+}
+
+const ORBIT_DRAG_YAW_SENSITIVITY = 0.005;
+const ORBIT_DRAG_PITCH_SENSITIVITY = 0.0042;
 
 const PREVENT_DEFAULT_CODES = new Set([
   'ArrowUp',
@@ -30,7 +43,14 @@ function isInteractiveButton(target: EventTarget | null): boolean {
 export class InputManager implements IInputManager {
   private readonly pressed = new Set<string>();
   private readonly listeners = new Set<ActionListener>();
+  private readonly resetCameraListeners = new Set<OrbitResetListener>();
   private target: Window | null = null;
+
+  private orbitCanvas: HTMLCanvasElement | null = null;
+  private orbitHandlers: CameraOrbitListeners | null = null;
+  private draggingPointerId: number | null = null;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
     const editable = isEditableTarget(e.target);
@@ -47,6 +67,16 @@ export class InputManager implements IInputManager {
     if (e.repeat) return;
     if (editable && e.code !== 'Escape') return;
 
+    if (e.code === 'KeyV') {
+      for (const listener of this.resetCameraListeners) {
+        listener();
+      }
+      if (this.orbitHandlers && this.orbitHandlers.isOrbitActive()) {
+        this.orbitHandlers.onReset();
+      }
+      return;
+    }
+
     const action = this.mapDiscreteAction(e.code);
     if (action) {
       for (const listener of this.listeners) {
@@ -61,6 +91,69 @@ export class InputManager implements IInputManager {
 
   private readonly handleBlur = (): void => {
     this.resetKeys();
+    this.cancelOrbitDrag();
+  };
+
+  private readonly handlePointerDown = (e: PointerEvent): void => {
+    if (!this.orbitHandlers || !this.orbitHandlers.isOrbitActive()) return;
+    // Left (0) or right (2) mouse button starts free-orbit drag
+    if (e.button !== 0 && e.button !== 2) return;
+    this.draggingPointerId = typeof e.pointerId === 'number' ? e.pointerId : 0;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+    if (typeof e.preventDefault === 'function') {
+      e.preventDefault();
+    }
+  };
+
+  private readonly handlePointerMove = (e: PointerEvent): void => {
+    if (this.draggingPointerId === null || !this.orbitHandlers) return;
+    if (typeof e.pointerId === 'number' && e.pointerId !== this.draggingPointerId) return;
+    if (!this.orbitHandlers.isOrbitActive()) {
+      this.cancelOrbitDrag();
+      return;
+    }
+    const dx = e.clientX - this.lastPointerX;
+    const dy = e.clientY - this.lastPointerY;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+    if (dx !== 0 || dy !== 0) {
+      this.orbitHandlers.onDrag(
+        -dx * ORBIT_DRAG_YAW_SENSITIVITY,
+        dy * ORBIT_DRAG_PITCH_SENSITIVITY,
+      );
+    }
+  };
+
+  private readonly handlePointerUp = (e: PointerEvent): void => {
+    if (this.draggingPointerId === null) return;
+    if (typeof e.pointerId === 'number' && e.pointerId !== this.draggingPointerId) return;
+    this.cancelOrbitDrag();
+  };
+
+  private readonly handleWheel = (e: WheelEvent): void => {
+    if (!this.orbitHandlers || !this.orbitHandlers.isOrbitActive()) return;
+    if (typeof e.preventDefault === 'function') {
+      e.preventDefault();
+    }
+    if (e.deltaY !== 0) {
+      this.orbitHandlers.onZoom(e.deltaY);
+    }
+  };
+
+  private readonly handleDblClick = (e: MouseEvent): void => {
+    if (!this.orbitHandlers || !this.orbitHandlers.isOrbitActive()) return;
+    if (typeof e.preventDefault === 'function') {
+      e.preventDefault();
+    }
+    this.orbitHandlers.onReset();
+  };
+
+  private readonly handleContextMenu = (e: MouseEvent): void => {
+    if (!this.orbitHandlers || !this.orbitHandlers.isOrbitActive()) return;
+    if (typeof e.preventDefault === 'function') {
+      e.preventDefault();
+    }
   };
 
   public attach(target?: Window): void {
@@ -72,15 +165,56 @@ export class InputManager implements IInputManager {
     win.addEventListener('keydown', this.handleKeyDown);
     win.addEventListener('keyup', this.handleKeyUp);
     win.addEventListener('blur', this.handleBlur);
+    win.addEventListener('pointermove', this.handlePointerMove);
+    win.addEventListener('pointerup', this.handlePointerUp);
+    win.addEventListener('pointercancel', this.handlePointerUp);
   }
 
   public detach(): void {
+    this.detachCanvas();
     if (!this.target) return;
     this.target.removeEventListener('keydown', this.handleKeyDown);
     this.target.removeEventListener('keyup', this.handleKeyUp);
     this.target.removeEventListener('blur', this.handleBlur);
+    this.target.removeEventListener('pointermove', this.handlePointerMove);
+    this.target.removeEventListener('pointerup', this.handlePointerUp);
+    this.target.removeEventListener('pointercancel', this.handlePointerUp);
     this.target = null;
     this.resetKeys();
+  }
+
+  public attachCanvas(canvas: HTMLCanvasElement, handlers: CameraOrbitListeners): void {
+    this.detachCanvas();
+    this.orbitHandlers = handlers;
+    if (!canvas || typeof canvas.addEventListener !== 'function') return;
+    this.orbitCanvas = canvas;
+    canvas.addEventListener('pointerdown', this.handlePointerDown);
+    canvas.addEventListener('wheel', this.handleWheel, { passive: false });
+    canvas.addEventListener('dblclick', this.handleDblClick);
+    canvas.addEventListener('contextmenu', this.handleContextMenu);
+  }
+
+  public detachCanvas(): void {
+    this.cancelOrbitDrag();
+    if (this.orbitCanvas && typeof this.orbitCanvas.removeEventListener === 'function') {
+      this.orbitCanvas.removeEventListener('pointerdown', this.handlePointerDown);
+      this.orbitCanvas.removeEventListener('wheel', this.handleWheel);
+      this.orbitCanvas.removeEventListener('dblclick', this.handleDblClick);
+      this.orbitCanvas.removeEventListener('contextmenu', this.handleContextMenu);
+    }
+    this.orbitCanvas = null;
+    this.orbitHandlers = null;
+  }
+
+  public cancelOrbitDrag(): void {
+    this.draggingPointerId = null;
+  }
+
+  public onResetCamera(listener: OrbitResetListener): () => void {
+    this.resetCameraListeners.add(listener);
+    return () => {
+      this.resetCameraListeners.delete(listener);
+    };
   }
 
   /**

@@ -8,6 +8,32 @@ export const CAMERA_NEAR_EXTERNAL = 1.0;
 /** Cockpit view: canopy/dash geometry sits within ~0.3 m of the eye, so pull the near plane in. */
 export const CAMERA_NEAR_COCKPIT = 0.1;
 
+/** Mid-flight free-orbit camera bounds (yaw is unclamped 360°). */
+export const ORBIT_PITCH_MIN_RAD = (-35 * Math.PI) / 180;
+export const ORBIT_PITCH_MAX_RAD = (65 * Math.PI) / 180;
+export const ORBIT_ZOOM_MIN = 0.65;
+export const ORBIT_ZOOM_MAX = 1.8;
+
+export interface FreeOrbitState {
+  yaw: number;
+  pitch: number;
+  zoom: number;
+  targetYaw: number;
+  targetPitch: number;
+  targetZoom: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function wrapAngleRad(rad: number): number {
+  const twoPi = Math.PI * 2;
+  let wrapped = ((rad + Math.PI) % twoPi + twoPi) % twoPi - Math.PI;
+  if (wrapped < -Math.PI) wrapped += twoPi;
+  return wrapped;
+}
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
@@ -17,6 +43,7 @@ export class CameraController {
   private readonly currentPos = new THREE.Vector3(0, 4.2, 15);
   private readonly currentLookAt = new THREE.Vector3(0, 0.5, 0);
   private readonly currentUp = new THREE.Vector3(0, 1, 0);
+  private readonly smoothedFwd = new THREE.Vector3(0, 0, -1);
 
   private readonly desiredPos = new THREE.Vector3();
   private readonly desiredLookAt = new THREE.Vector3();
@@ -27,6 +54,7 @@ export class CameraController {
   private readonly scratchFwd = new THREE.Vector3();
   private readonly scratchAcUp = new THREE.Vector3();
   private readonly scratchRight = new THREE.Vector3();
+  private readonly scratchChaseFwd = new THREE.Vector3();
   private readonly scratchHorizUp = new THREE.Vector3();
   private readonly scratchRollUp = new THREE.Vector3();
   private readonly cockpitPos = new THREE.Vector3();
@@ -35,6 +63,14 @@ export class CameraController {
   private smoothedFov = 58;
   private orbitAngle = 0;
   private hangarAngle = 0.55;
+
+  // Mid-flight free-orbit camera offsets (relative to tail chase view)
+  private orbitYawTarget = 0;
+  private orbitYawCurrent = 0;
+  private orbitPitchTarget = 0;
+  private orbitPitchCurrent = 0;
+  private orbitZoomTarget = 1.0;
+  private orbitZoomCurrent = 1.0;
 
   private shakeRemainingSec = 0;
   private shakeDurationSec = 0.35;
@@ -60,6 +96,69 @@ export class CameraController {
     this.orbitAngle = initialYaw + 0.5;
   }
 
+  /** Incrementally pan the mid-flight free-orbit camera (yaw unclamped 360°, pitch clamped -35°..+65°). */
+  public addFreeOrbitDelta(deltaYawRad: number, deltaPitchRad: number): void {
+    this.orbitYawTarget += deltaYawRad;
+    this.orbitPitchTarget = clamp(
+      this.orbitPitchTarget + deltaPitchRad,
+      ORBIT_PITCH_MIN_RAD,
+      ORBIT_PITCH_MAX_RAD,
+    );
+  }
+
+  /** Adjust mid-flight chase zoom multiplier smoothly (clamped 0.65×..1.8×). */
+  public addFreeOrbitZoomWheel(deltaY: number): void {
+    const scale = Math.exp(deltaY * 0.0012);
+    this.orbitZoomTarget = clamp(this.orbitZoomTarget * scale, ORBIT_ZOOM_MIN, ORBIT_ZOOM_MAX);
+  }
+
+  /** Set free-orbit angles and optional zoom directly (clamps pitch & zoom; yaw unclamped). */
+  public setFreeOrbit(
+    yawRad: number,
+    pitchRad: number,
+    zoom?: number,
+    immediate = false,
+  ): void {
+    this.orbitYawTarget = yawRad;
+    this.orbitPitchTarget = clamp(pitchRad, ORBIT_PITCH_MIN_RAD, ORBIT_PITCH_MAX_RAD);
+    if (typeof zoom === 'number' && Number.isFinite(zoom)) {
+      this.orbitZoomTarget = clamp(zoom, ORBIT_ZOOM_MIN, ORBIT_ZOOM_MAX);
+    }
+    if (immediate) {
+      this.orbitYawCurrent = this.orbitYawTarget;
+      this.orbitPitchCurrent = this.orbitPitchTarget;
+      this.orbitZoomCurrent = this.orbitZoomTarget;
+    }
+  }
+
+  /**
+   * Recenters mid-flight free-orbit camera back behind the tail.
+   * When `immediate` is false, wraps current yaw into [-π, π] so recentering takes the shortest smooth arc.
+   */
+  public resetFreeOrbit(immediate = false): void {
+    this.orbitYawTarget = 0;
+    this.orbitPitchTarget = 0;
+    this.orbitZoomTarget = 1.0;
+    if (immediate) {
+      this.orbitYawCurrent = 0;
+      this.orbitPitchCurrent = 0;
+      this.orbitZoomCurrent = 1.0;
+    } else {
+      this.orbitYawCurrent = wrapAngleRad(this.orbitYawCurrent);
+    }
+  }
+
+  public getFreeOrbit(): FreeOrbitState {
+    return {
+      yaw: this.orbitYawCurrent,
+      pitch: this.orbitPitchCurrent,
+      zoom: this.orbitZoomCurrent,
+      targetYaw: this.orbitYawTarget,
+      targetPitch: this.orbitPitchTarget,
+      targetZoom: this.orbitZoomTarget,
+    };
+  }
+
   public getCurrentUp(out: Vec3 = { x: 0, y: 1, z: 0 }): Vec3 {
     out.x = this.currentUp.x;
     out.y = this.currentUp.y;
@@ -75,6 +174,7 @@ export class CameraController {
   ): void {
     this.computeDesiredUp(state);
     this.currentUp.copy(this.desiredUp).normalize();
+    this.smoothedFwd.copy(this.scratchFwd).normalize();
     this.computeChaseTargets(state, config, surfaceHeight);
     this.currentPos.copy(this.desiredPos);
     this.currentLookAt.copy(this.desiredLookAt);
@@ -124,24 +224,36 @@ export class CameraController {
     } else {
       this.applyNear(camera, CAMERA_NEAR_EXTERNAL);
       this.computeDesiredUp(state);
-      const upAlpha = 1 - Math.exp(-6.0 * dt);
-      this.currentUp.lerp(this.desiredUp, upAlpha);
-      if (this.currentUp.lengthSq() > 1e-8) {
-        this.currentUp.normalize();
-      } else {
-        this.currentUp.copy(WORLD_UP);
+
+      if (dt > 0) {
+        const upAlpha = 1 - Math.exp(-6.5 * dt);
+        this.currentUp.lerp(this.desiredUp, upAlpha);
+        if (this.currentUp.lengthSq() > 1e-8) {
+          this.currentUp.normalize();
+        } else {
+          this.currentUp.copy(WORLD_UP);
+        }
+
+        const fwdAlpha = 1 - Math.exp(-9.0 * dt);
+        this.smoothedFwd.lerp(this.scratchFwd, fwdAlpha);
+        if (this.smoothedFwd.lengthSq() > 1e-8) {
+          this.smoothedFwd.normalize();
+        } else {
+          this.smoothedFwd.copy(this.scratchFwd);
+        }
+
+        const orbitAlpha = 1 - Math.exp(-12.0 * dt);
+        this.orbitYawCurrent += (this.orbitYawTarget - this.orbitYawCurrent) * orbitAlpha;
+        this.orbitPitchCurrent += (this.orbitPitchTarget - this.orbitPitchCurrent) * orbitAlpha;
+        this.orbitZoomCurrent += (this.orbitZoomTarget - this.orbitZoomCurrent) * orbitAlpha;
       }
 
+      // Compute aircraft-relative chase/orbit offset using smoothly damped basis & orbit state.
+      // Anchoring directly on interpolated `state.position` eliminates world-space lag jitter
+      // at high speeds and keeps frontal 180° orbit views cleanly ahead of the nose.
       this.computeChaseTargets(state, config, surfaceHeight);
-
-      const posAlpha = 1 - Math.exp(-6.5 * dt);
-      const lookAlpha = 1 - Math.exp(-9.0 * dt);
-
-      this.currentPos.lerp(this.desiredPos, posAlpha);
-      if (this.currentPos.y < surfaceHeight + 2.5) {
-        this.currentPos.y = surfaceHeight + 2.5;
-      }
-      this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
+      this.currentPos.copy(this.desiredPos);
+      this.currentLookAt.copy(this.desiredLookAt);
 
       camera.position.copy(this.currentPos);
       camera.up.copy(this.currentUp);
@@ -151,8 +263,10 @@ export class CameraController {
       const speedNorm = Math.max(0, Math.min(1, (state.speed - config.cruiseSpeed) / speedSpan));
       const boostFactor = state.afterburner ? 1.0 : Math.max(speedNorm, state.throttle * 0.35);
       const targetFov = config.baseFov + (config.boostFov - config.baseFov) * boostFactor;
-      const fovAlpha = 1 - Math.exp(-4.0 * dt);
-      this.smoothedFov += (targetFov - this.smoothedFov) * fovAlpha;
+      if (dt > 0) {
+        const fovAlpha = 1 - Math.exp(-4.0 * dt);
+        this.smoothedFov += (targetFov - this.smoothedFov) * fovAlpha;
+      }
       this.applyFov(camera, this.smoothedFov);
     }
 
@@ -259,28 +373,48 @@ export class CameraController {
     config: AircraftConfig,
     surfaceHeight: number,
   ): void {
-    // Assumes scratchFwd was computed by computeDesiredUp(state)
+    // Build orthonormal chase frame (scratchRight, currentUp, scratchChaseFwd)
+    this.scratchRight.crossVectors(this.smoothedFwd, this.currentUp);
+    if (this.scratchRight.lengthSq() > 1e-8) {
+      this.scratchRight.normalize();
+    } else {
+      this.scratchRight.set(1, 0, 0);
+    }
+    this.scratchChaseFwd.crossVectors(this.currentUp, this.scratchRight).normalize();
+
+    const baseDist = Math.hypot(config.chaseOffset.y, config.chaseOffset.z);
+    const basePitch = Math.atan2(config.chaseOffset.y, config.chaseOffset.z);
+    const elev = clamp(basePitch + this.orbitPitchCurrent, -Math.PI * 0.44, Math.PI * 0.47);
+    const dist = baseDist * this.orbitZoomCurrent;
+
+    const horiz = dist * Math.cos(elev);
+    const vert = dist * Math.sin(elev);
+    const cosYaw = Math.cos(this.orbitYawCurrent);
+    const sinYaw = Math.sin(this.orbitYawCurrent);
+
     this.desiredPos
       .set(state.position.x, state.position.y, state.position.z)
-      .addScaledVector(this.scratchFwd, -config.chaseOffset.z)
-      .addScaledVector(this.currentUp, config.chaseOffset.y);
-
-    if (config.chaseOffset.x !== 0) {
-      this.scratchRight.crossVectors(this.scratchFwd, this.currentUp);
-      if (this.scratchRight.lengthSq() > 1e-8) {
-        this.scratchRight.normalize();
-        this.desiredPos.addScaledVector(this.scratchRight, config.chaseOffset.x);
-      }
-    }
+      .addScaledVector(this.scratchChaseFwd, -horiz * cosYaw)
+      .addScaledVector(
+        this.scratchRight,
+        horiz * sinYaw + config.chaseOffset.x * this.orbitZoomCurrent,
+      )
+      .addScaledVector(this.currentUp, vert);
 
     if (this.desiredPos.y < surfaceHeight + 2.5) {
       this.desiredPos.y = surfaceHeight + 2.5;
     }
 
+    // In standard chase (orbit ~0), look ahead of the nose for horizon framing;
+    // when orbiting around the plane, smoothly focus on the aircraft center.
+    const orbitDeflection = Math.hypot(wrapAngleRad(this.orbitYawCurrent), this.orbitPitchCurrent);
+    const lookAheadBlend = 1 - smoothstep(0.0, 0.55, orbitDeflection);
+    const upOffset = 0.4 + 0.6 * lookAheadBlend;
+
     this.desiredLookAt
       .set(state.position.x, state.position.y, state.position.z)
-      .addScaledVector(this.scratchFwd, config.chaseLookAhead)
-      .addScaledVector(this.currentUp, 1.0);
+      .addScaledVector(this.scratchChaseFwd, config.chaseLookAhead * lookAheadBlend)
+      .addScaledVector(this.currentUp, upOffset);
   }
 
   private applyShake(camera: THREE.PerspectiveCamera, dt: number): void {
