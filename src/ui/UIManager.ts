@@ -109,7 +109,8 @@ export class UIManager implements UIController {
     this.camBadgeBtn.type = 'button';
     this.camBadgeBtn.className = 'lh-hud-pill';
     this.camBadgeBtn.dataset.testid = 'hud-camera-badge';
-    this.camBadgeBtn.title = 'Toggle Chase / Cockpit Camera (C)';
+    this.camBadgeBtn.title =
+      'Toggle Chase / Cockpit Camera (C) · Drag / Wheel to Orbit & Zoom · V / Double-Click to Reset';
     this.camBadgeBtn.addEventListener('click', () => callbacks.onToggleCamera());
 
     this.muteBadgeBtn = document.createElement('button');

@@ -231,6 +231,8 @@ describe('UIManager', () => {
     expect(landscape.classList.contains('is-active')).toBe(false);
     expect(hangar.textContent).toContain('W/S Throttle');
     expect(hangar.textContent).toContain('Q/E Yaw');
+    expect(hangar.textContent).toContain('Mouse Drag / Wheel');
+    expect(hangar.textContent).toContain('V / Double-Click');
 
     (container.querySelector('[data-testid="aircraft-card-an2"]') as HTMLButtonElement).click();
     expect(callbacks.onSelectAircraft).toHaveBeenCalledWith('an2');
@@ -369,6 +371,10 @@ describe('UIManager', () => {
     expect(controlsText).toContain('A / D');
     expect(controlsText).toContain('Q / E');
     expect(controlsText).toContain('P / Esc');
+    expect(controlsText).toContain('Orbit & Zoom Camera (360° mid-flight)');
+    expect(controlsText).toContain('Mouse Drag / Wheel');
+    expect(controlsText).toContain('Reset Camera Behind Plane');
+    expect(controlsText).toContain('V / Double-Click');
 
     const qualBtn = container.querySelector('[data-testid="toggle-power-quality"]') as HTMLButtonElement;
     const balBtn = container.querySelector('[data-testid="toggle-power-balanced"]') as HTMLButtonElement;
