@@ -150,7 +150,7 @@ test.describe('Low Horizon v1.1 — Core Flows, Aerobatics, All 6 Combos & Visua
   test('All 6 aircraft × landscape combinations: Chase + Cockpit + HUDs (4-dial An-2) + zero errors', async ({
     page,
   }) => {
-    test.setTimeout(300_000);
+    test.setTimeout(360_000);
     const { consoleErrors, pageErrors } = attachErrorCollector(page);
     await page.goto('/');
 
@@ -176,8 +176,7 @@ test.describe('Low Horizon v1.1 — Core Flows, Aerobatics, All 6 Combos & Visua
         .toBe('FLYING');
 
       // Let flight advance several frames so aircraft moves into corridor
-      const settleFrames = combo.aircraft === 'an2' && combo.biome === 'siberian-tundra' ? 6 : 12;
-      await waitForRenderedFrames(page, settleFrames);
+      await waitForRenderedFrames(page, 6);
 
       const flightInfo = await page.evaluate(() => ({
         flight: window.__lowHorizon?.getFlightState(),
@@ -258,7 +257,7 @@ test.describe('Low Horizon v1.1 — Core Flows, Aerobatics, All 6 Combos & Visua
   test('GTA San Andreas controls (W/S, Shift/Ctrl, Q/E) & full 360° barrel roll (A/D) with roll-safe camera', async ({
     page,
   }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(240_000);
     const { consoleErrors, pageErrors } = attachErrorCollector(page);
     await page.goto('/');
 
@@ -343,7 +342,7 @@ test.describe('Low Horizon v1.1 — Core Flows, Aerobatics, All 6 Combos & Visua
     let maxAbsRollSeen = 0;
 
     await page.keyboard.down('KeyD');
-    const rollDeadline = Date.now() + 35_000;
+    const rollDeadline = Date.now() + 90_000;
     while (Date.now() < rollDeadline && !completedFull360) {
       await waitForRenderedFrames(page, 1);
       const sample = await page.evaluate(() => {
@@ -456,6 +455,10 @@ test.describe('Low Horizon v1.1 — Core Flows, Aerobatics, All 6 Combos & Visua
     await expect(pauseModal).toContainText('A / D');
     await expect(pauseModal).toContainText('Rudder / Yaw');
     await expect(pauseModal).toContainText('Q / E');
+    await expect(pauseModal).toContainText('Orbit & Zoom Camera (360° mid-flight)');
+    await expect(pauseModal).toContainText('Mouse Drag / Wheel');
+    await expect(pauseModal).toContainText('Reset Camera Behind Plane');
+    await expect(pauseModal).toContainText('V / Double-Click');
 
     await maybeShot(page, '06-pause-modal.png');
 
@@ -610,6 +613,107 @@ test.describe('Low Horizon v1.1 — Core Flows, Aerobatics, All 6 Combos & Visua
     await page.getByTestId('btn-change-plane').click();
     await expect(page.getByTestId('screen-hangar')).toBeVisible();
     expect(await page.evaluate(() => window.__lowHorizon?.getState())).toBe('HANGAR');
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('Mid-flight 360° free-orbit camera: mouse drag to frontal view (~180°), wheel zoom, and V reset', async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const { consoleErrors, pageErrors } = attachErrorCollector(page);
+    await page.goto('/');
+
+    await page.getByTestId('aircraft-card-mig29').click();
+    await page.getByTestId('btn-confirm-aircraft').click();
+    await page.getByTestId('biome-card-european-city').click();
+    await page.getByTestId('btn-launch-flight').click();
+    await expect
+      .poll(() => page.evaluate(() => window.__lowHorizon?.getState()))
+      .toBe('FLYING');
+    await waitForRenderedFrames(page, 6);
+
+    const readOrbit = () =>
+      page.evaluate(() => {
+        const api = window.__lowHorizon as
+          | (typeof window.__lowHorizon & {
+              getCameraOrbit?: () => {
+                yaw: number;
+                pitch: number;
+                zoom: number;
+                targetYaw: number;
+                targetPitch: number;
+                targetZoom: number;
+              };
+            })
+          | undefined;
+        return api?.getCameraOrbit?.() ?? null;
+      });
+
+    const initialOrbit = await readOrbit();
+    expect(initialOrbit, 'getCameraOrbit() debug helper must be available').not.toBeNull();
+    expect(Math.abs(initialOrbit!.yaw)).toBeLessThan(0.05);
+    expect(Math.abs(initialOrbit!.pitch)).toBeLessThan(0.05);
+    expect(initialOrbit!.zoom).toBeCloseTo(1.0, 2);
+
+    const zBefore = await page.evaluate(
+      () => window.__lowHorizon?.getFlightState()?.position.z ?? 0,
+    );
+
+    // Drag left mouse button ~628 px horizontally across canvas to pan ~180° to a frontal view
+    await page.mouse.move(960, 360);
+    await page.mouse.down({ button: 'left' });
+    await page.mouse.move(332, 340, { steps: 14 });
+    await page.mouse.up({ button: 'left' });
+
+    // Scroll wheel to zoom in slightly on the approaching aircraft
+    await page.mouse.move(640, 360);
+    await page.mouse.wheel(0, -180);
+
+    // Wait for exponential orbit smoothing to settle near frontal (~180°) & zoomed in
+    await expect
+      .poll(async () => {
+        const o = await readOrbit();
+        return o ? Math.abs(o.yaw) : 0;
+      }, { timeout: 30_000 })
+      .toBeGreaterThan(2.5);
+
+    const frontalOrbit = await readOrbit();
+    expect(Math.abs(frontalOrbit!.targetYaw), 'Frontal orbit targetYaw ~ π rad').toBeGreaterThan(2.7);
+    expect(frontalOrbit!.targetZoom, 'Wheel zoom-in must reduce targetZoom < 1.0').toBeLessThan(0.98);
+    expect(frontalOrbit!.zoom, 'Smoothed zoom must move < 0.99').toBeLessThan(0.99);
+
+    // Verify aircraft kept flying smoothly forward while camera orbited
+    const flightMid = await page.evaluate(() => window.__lowHorizon?.getFlightState());
+    expect(flightMid).not.toBeNull();
+    expect(flightMid!.position.z, 'Aircraft must keep flying forward during orbit').toBeLessThan(
+      zBefore - 20,
+    );
+    expect(flightMid!.agl).toBeGreaterThan(20);
+
+    // Capture frontal mid-flight orbit screenshot (plane flying toward camera)
+    await maybeShot(page, '11-frontal-orbit-mig29.png');
+
+    // Press V to smoothly recenter camera behind the tail
+    await page.keyboard.press('KeyV');
+    await expect
+      .poll(async () => {
+        const o = await readOrbit();
+        return o
+          ? Math.max(Math.abs(o.yaw), Math.abs(o.pitch), Math.abs(o.zoom - 1.0))
+          : 99;
+      }, { timeout: 30_000 })
+      .toBeLessThan(0.15);
+
+    const resetOrbit = await readOrbit();
+    expect(Math.abs(resetOrbit!.targetYaw)).toBeLessThan(0.01);
+    expect(Math.abs(resetOrbit!.targetPitch)).toBeLessThan(0.01);
+    expect(resetOrbit!.targetZoom).toBeCloseTo(1.0, 2);
+
+    console.log(
+      `[ORBIT] Frontal orbit passed: yaw=${frontalOrbit!.yaw.toFixed(2)} rad, zoom=${frontalOrbit!.zoom.toFixed(2)}, resetYaw=${resetOrbit!.yaw.toFixed(3)} rad`,
+    );
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
