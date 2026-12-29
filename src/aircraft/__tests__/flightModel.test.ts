@@ -283,9 +283,10 @@ describe('ArcadeFlightModel — 360° quaternion aerobatics, inverted flight & Q
     const migRight = model.createInitialState({ x: 0, y: 150, z: 0 }, 0, MIG29_CONFIG);
     const an2Right = model.createInitialState({ x: 0, y: 150, z: 0 }, 0, AN2_CONFIG);
 
-    stepN(model, migLeft, { pitch: 0, roll: 0, yaw: -1, throttleDelta: 0 }, MIG29_CONFIG, 30);
-    stepN(model, migRight, { pitch: 0, roll: 0, yaw: 1, throttleDelta: 0 }, MIG29_CONFIG, 30);
-    stepN(model, an2Right, { pitch: 0, roll: 0, yaw: 1, throttleDelta: 0 }, AN2_CONFIG, 30);
+    // Hold Q/E for 0.75 s (45 ticks) to allow smooth exponential rudder ramp-in
+    stepN(model, migLeft, { pitch: 0, roll: 0, yaw: -1, throttleDelta: 0 }, MIG29_CONFIG, 45);
+    stepN(model, migRight, { pitch: 0, roll: 0, yaw: 1, throttleDelta: 0 }, MIG29_CONFIG, 45);
+    stepN(model, an2Right, { pitch: 0, roll: 0, yaw: 1, throttleDelta: 0 }, AN2_CONFIG, 45);
 
     // Q (yaw = -1) steers left (+yaw, velocity.x < 0)
     expect(migLeft.yaw).toBeGreaterThan(0.35);
@@ -357,6 +358,192 @@ describe('ArcadeFlightModel — cushions & determinism', () => {
       const runB = runSequence(cfg);
       expect(runA).toEqual(runB);
     }
+  });
+});
+
+describe('ArcadeFlightModel — v1.2.1 smooth angular inertia, C1 upright assist & rewind reset', () => {
+  const model = new ArcadeFlightModel();
+
+  it('ramps angular rates smoothly on key press and decays smoothly on key release (MiG-29 & An-2)', () => {
+    const measureAxis = (
+      cfg: typeof MIG29_CONFIG,
+      axis: 'roll' | 'pitch' | 'yaw',
+      maxRate: number,
+    ): {
+      firstTickRatio: number;
+      steadyRatio: number;
+      releaseFirstTickRatio: number;
+      releaseLaterRatio: number;
+    } => {
+      const state = model.createInitialState({ x: 0, y: 200, z: 0 }, 0, cfg);
+      const pressInput: FlightInput = {
+        pitch: axis === 'pitch' ? 1 : 0,
+        roll: axis === 'roll' ? 1 : 0,
+        yaw: axis === 'yaw' ? 1 : 0,
+        throttleDelta: 0,
+      };
+      const readAngle = (s: FlightState): number =>
+        axis === 'roll' ? s.roll : axis === 'pitch' ? s.pitch : -s.yaw;
+
+      // Tick 1 from rest: should be a small smooth fraction of steady-state rate
+      const before0 = readAngle(state);
+      model.step(state, pressInput, cfg, FIXED_DT);
+      const firstTickRate = (readAngle(state) - before0) / FIXED_DT;
+      const firstTickRatio = firstTickRate / maxRate;
+
+      // Ramp up for 0.85 s (51 ticks); pitch/roll stay clear of steep bank effects if measured on roll/yaw/pitch
+      // Use 24 ticks (0.40 s) for pitch to stay well below vertical, 48 ticks (0.80 s) for roll/yaw
+      const rampTicks = axis === 'pitch' ? 24 : 48;
+      let prevAngle = readAngle(state);
+      let steadyRate = 0;
+      for (let i = 0; i < rampTicks; i++) {
+        model.step(state, pressInput, cfg, FIXED_DT);
+        let delta = readAngle(state) - prevAngle;
+        if (delta > Math.PI) delta -= Math.PI * 2;
+        if (delta < -Math.PI) delta += Math.PI * 2;
+        steadyRate = delta / FIXED_DT;
+        prevAngle = readAngle(state);
+      }
+      const steadyRatio = steadyRate / maxRate;
+
+      // Release key: tick 1 after release should keep smooth momentum (no brick-wall snap to 0)
+      model.step(state, NEUTRAL_INPUT, cfg, FIXED_DT);
+      let deltaAfterRelease = readAngle(state) - prevAngle;
+      if (deltaAfterRelease > Math.PI) deltaAfterRelease -= Math.PI * 2;
+      if (deltaAfterRelease < -Math.PI) deltaAfterRelease += Math.PI * 2;
+      const releaseFirstRate = deltaAfterRelease / FIXED_DT;
+      const releaseFirstTickRatio = releaseFirstRate / steadyRate;
+      prevAngle = readAngle(state);
+
+      // After another 1.0 s (60 ticks), pilot angular momentum has decayed smoothly
+      let releaseLaterRate = 0;
+      for (let i = 0; i < 60; i++) {
+        model.step(state, NEUTRAL_INPUT, cfg, FIXED_DT);
+        let delta = readAngle(state) - prevAngle;
+        if (delta > Math.PI) delta -= Math.PI * 2;
+        if (delta < -Math.PI) delta += Math.PI * 2;
+        releaseLaterRate = delta / FIXED_DT;
+        prevAngle = readAngle(state);
+      }
+      const releaseLaterRatio = Math.abs(releaseLaterRate) / maxRate;
+
+      return {
+        firstTickRatio,
+        steadyRatio,
+        releaseFirstTickRatio,
+        releaseLaterRatio,
+      };
+    };
+
+    for (const axis of ['roll', 'pitch', 'yaw'] as const) {
+      const migMax =
+        axis === 'roll'
+          ? MIG29_CONFIG.rollRate
+          : axis === 'pitch'
+            ? MIG29_CONFIG.pitchRate
+            : MIG29_CONFIG.yawRate;
+      const an2Max =
+        axis === 'roll'
+          ? AN2_CONFIG.rollRate
+          : axis === 'pitch'
+            ? AN2_CONFIG.pitchRate
+            : AN2_CONFIG.yawRate;
+
+      const migM = measureAxis(MIG29_CONFIG, axis, migMax);
+      const an2M = measureAxis(AN2_CONFIG, axis, an2Max);
+
+      // Smooth ramp-in on tick 1: strictly positive but a gentle fraction (< 20%) of max rate
+      expect(migM.firstTickRatio).toBeGreaterThan(0.03);
+      expect(migM.firstTickRatio).toBeLessThan(0.20);
+      expect(an2M.firstTickRatio).toBeGreaterThan(0.02);
+      expect(an2M.firstTickRatio).toBeLessThan(0.15);
+
+      // An-2 ramps in more gently than MiG-29 on every axis
+      expect(an2M.firstTickRatio).toBeLessThan(migM.firstTickRatio);
+
+      // Reaches strong steady-state authority when held
+      expect(migM.steadyRatio).toBeGreaterThan(0.80);
+      expect(an2M.steadyRatio).toBeGreaterThan(0.75);
+
+      // Smooth ramp-out on release: retains > 70% momentum on first release tick (zero abrupt stop)
+      expect(migM.releaseFirstTickRatio).toBeGreaterThan(0.70);
+      expect(migM.releaseFirstTickRatio).toBeLessThan(0.98);
+      expect(an2M.releaseFirstTickRatio).toBeGreaterThan(0.75);
+      expect(an2M.releaseFirstTickRatio).toBeLessThan(0.99);
+
+      // Settles calmly back to near-zero rate after release
+      expect(migM.releaseLaterRatio).toBeLessThan(0.15);
+      expect(an2M.releaseLaterRatio).toBeLessThan(0.15);
+    }
+  });
+
+  it('fades upright assist smoothly (C1) across the 25° roll threshold and settles without overshoot', () => {
+    const sampleAssistRate = (bankDeg: number): number => {
+      const state = model.createInitialState({ x: 0, y: 150, z: 0 }, 0, MIG29_CONFIG);
+      setAttitude(state, 0, 0, bankDeg * DEG);
+      // Step 10 ticks so assist filter builds cleanly
+      stepN(model, state, NEUTRAL_INPUT, MIG29_CONFIG, 10);
+      const before = state.roll;
+      model.step(state, NEUTRAL_INPUT, MIG29_CONFIG, FIXED_DT);
+      return Math.abs(state.roll - before) / FIXED_DT;
+    };
+
+    const rateAt15 = sampleAssistRate(15);
+    const rateAt22 = sampleAssistRate(22);
+    const rateAt24 = sampleAssistRate(24);
+    const rateAt25 = sampleAssistRate(25);
+    const rateAt26 = sampleAssistRate(26);
+
+    // Smooth monotonic taper toward 0 as bank approaches 25 deg (no hard step discontinuity!)
+    expect(rateAt15).toBeGreaterThan(rateAt22);
+    expect(rateAt22).toBeGreaterThan(rateAt24);
+    expect(rateAt24).toBeGreaterThan(rateAt25);
+    expect(rateAt24).toBeLessThan(rateAt15 * 0.25);
+    expect(rateAt25).toBeCloseTo(0, 5);
+    expect(rateAt26).toBeCloseTo(0, 5);
+
+    // Tap roll briefly inside assist zone and verify silky settle to 0 without overshooting negative
+    for (const cfg of AIRCRAFT_LIST) {
+      const state = model.createInitialState({ x: 0, y: 150, z: 0 }, 0, cfg);
+      stepN(model, state, { pitch: 0, roll: 1, yaw: 0, throttleDelta: 0 }, cfg, 8);
+      expect(state.roll).toBeGreaterThan(0.05);
+
+      let minRollAfterRelease = state.roll;
+      for (let i = 0; i < 180; i++) {
+        model.step(state, NEUTRAL_INPUT, cfg, FIXED_DT);
+        if (state.roll < minRollAfterRelease) {
+          minRollAfterRelease = state.roll;
+        }
+      }
+      expect(minRollAfterRelease).toBeGreaterThan(-0.005);
+      expect(state.roll).toBeCloseTo(0, 3);
+    }
+  });
+
+  it('smooths coordinated bank-to-turn yaw entry and clears angular inertia on external rewind', () => {
+    const state = model.createInitialState({ x: 0, y: 180, z: 0 }, 0, MIG29_CONFIG);
+
+    // Roll from level into a right bank and verify heading yaw accelerates progressively
+    let prevYaw = state.yaw;
+    const yawRates: number[] = [];
+    for (let i = 0; i < 18; i++) {
+      model.step(state, { pitch: 0, roll: 1, yaw: 0, throttleDelta: 0 }, MIG29_CONFIG, FIXED_DT);
+      yawRates.push(Math.abs(state.yaw - prevYaw) / FIXED_DT);
+      prevYaw = state.yaw;
+    }
+    expect(yawRates[0]!).toBeLessThan(0.01);
+    expect(yawRates[17]!).toBeGreaterThan(yawRates[5]!);
+
+    // Simulate external rewind (GameApp mutates FlightState position & quaternion in place)
+    state.position.x = 0;
+    state.position.y = 160;
+    state.position.z = -50;
+    setAttitude(state, 0, 0.08, 0);
+
+    const rollBefore = state.roll;
+    model.step(state, NEUTRAL_INPUT, MIG29_CONFIG, FIXED_DT);
+    // Residual pre-rewind roll inertia must be completely cleared (no unexpected spin)
+    expect(Math.abs(state.roll - rollBefore)).toBeLessThan(1e-4);
   });
 });
 

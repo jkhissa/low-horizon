@@ -7,8 +7,12 @@ import { createAn2Visual } from './an2';
 export {
   AIRCRAFT_CONFIGS,
   AIRCRAFT_LIST,
+  AIRCRAFT_RESPONSE_TUNING,
   MIG29_CONFIG,
+  MIG29_RESPONSE_TUNING,
   AN2_CONFIG,
+  AN2_RESPONSE_TUNING,
+  type AircraftResponseTuning,
 } from './configs';
 export { ArcadeFlightModel, attitudeToQuat, wrapAngle } from './ArcadeFlightModel';
 export { createMig29Visual } from './mig29';

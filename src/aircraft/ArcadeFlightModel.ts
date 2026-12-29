@@ -7,6 +7,11 @@ import type {
   Quat,
   Vec3,
 } from '../contracts';
+import {
+  AIRCRAFT_RESPONSE_TUNING,
+  MIG29_RESPONSE_TUNING,
+  type AircraftResponseTuning,
+} from './configs';
 
 const GRAVITY = 9.81;
 const THROTTLE_RATE = 0.65;
@@ -15,6 +20,8 @@ const CORRIDOR_MARGIN_M = 150;
 const SOFT_CEILING_START_M = 560;
 const HARD_CEILING_M = 650;
 const TWO_PI = Math.PI * 2;
+/** Proportional settle gain (s^-1) tuned below 1/(4*assistTau) for overdamped zero-overshoot leveling. */
+const ASSIST_SETTLE_GAIN = 2.9;
 
 // Constant unit axes (never mutated)
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
@@ -37,6 +44,23 @@ const _up = new THREE.Vector3();
 const _horizRight = new THREE.Vector3();
 const _horizUp = new THREE.Vector3();
 
+interface AngularFilterState {
+  currentPitchRate: number;
+  currentRollRate: number;
+  currentYawRate: number;
+  currentTurnYawRate: number;
+  currentRollAssistRate: number;
+  currentPitchAssistRate: number;
+  hasTurnRate: boolean;
+  lastQx: number;
+  lastQy: number;
+  lastQz: number;
+  lastQw: number;
+  lastPx: number;
+  lastPy: number;
+  lastPz: number;
+}
+
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
@@ -50,12 +74,12 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function moveToward(current: number, target: number, maxDelta: number): number {
-  const diff = target - current;
-  if (Math.abs(diff) <= maxDelta) {
-    return target;
-  }
-  return current + Math.sign(diff) * maxDelta;
+function expAlpha(dt: number, tau: number): number {
+  return tau <= 1e-6 ? 1 : 1 - Math.exp(-dt / tau);
+}
+
+function getResponseTuning(config: AircraftConfig): AircraftResponseTuning {
+  return AIRCRAFT_RESPONSE_TUNING[config.id] ?? MIG29_RESPONSE_TUNING;
 }
 
 /** Wraps an angle in radians into (-PI, PI]. */
@@ -96,7 +120,68 @@ function computeBankAngle(
   return Math.atan2(up.dot(outHorizRight), up.dot(outHorizUp));
 }
 
+function createAngularFilterState(
+  state: Readonly<FlightState>,
+  hasTurnRate: boolean,
+): AngularFilterState {
+  return {
+    currentPitchRate: 0,
+    currentRollRate: 0,
+    currentYawRate: 0,
+    currentTurnYawRate: 0,
+    currentRollAssistRate: 0,
+    currentPitchAssistRate: 0,
+    hasTurnRate,
+    lastQx: state.quaternion.x,
+    lastQy: state.quaternion.y,
+    lastQz: state.quaternion.z,
+    lastQw: state.quaternion.w,
+    lastPx: state.position.x,
+    lastPy: state.position.y,
+    lastPz: state.position.z,
+  };
+}
+
+function resetAngularFilter(
+  filter: AngularFilterState,
+  state: Readonly<FlightState>,
+  hasTurnRate: boolean,
+): void {
+  filter.currentPitchRate = 0;
+  filter.currentRollRate = 0;
+  filter.currentYawRate = 0;
+  filter.currentTurnYawRate = 0;
+  filter.currentRollAssistRate = 0;
+  filter.currentPitchAssistRate = 0;
+  filter.hasTurnRate = hasTurnRate;
+  filter.lastQx = state.quaternion.x;
+  filter.lastQy = state.quaternion.y;
+  filter.lastQz = state.quaternion.z;
+  filter.lastQw = state.quaternion.w;
+  filter.lastPx = state.position.x;
+  filter.lastPy = state.position.y;
+  filter.lastPz = state.position.z;
+}
+
+function hasExternalStateJump(
+  filter: Readonly<AngularFilterState>,
+  state: Readonly<FlightState>,
+): boolean {
+  return (
+    Math.abs(state.quaternion.x - filter.lastQx) > 1e-5 ||
+    Math.abs(state.quaternion.y - filter.lastQy) > 1e-5 ||
+    Math.abs(state.quaternion.z - filter.lastQz) > 1e-5 ||
+    Math.abs(state.quaternion.w - filter.lastQw) > 1e-5 ||
+    Math.abs(state.position.x - filter.lastPx) > 1e-3 ||
+    Math.abs(state.position.y - filter.lastPy) > 1e-3 ||
+    Math.abs(state.position.z - filter.lastPz) > 1e-3
+  );
+}
+
 export class ArcadeFlightModel implements FlightModel {
+  /** Per-FlightState smoothed angular-rate inertia (allocated once per createInitialState; zero per-step GC). */
+  private readonly filterStates = new WeakMap<FlightState, AngularFilterState>();
+
   createInitialState(
     spawnPos: Vec3,
     spawnYaw: number,
@@ -109,7 +194,7 @@ export class ArcadeFlightModel implements FlightModel {
 
     _q.setFromAxisAngle(WORLD_UP, yaw).normalize();
 
-    return {
+    const state: FlightState = {
       position: { x: spawnPos.x, y: spawnPos.y, z: spawnPos.z },
       velocity: {
         x: -Math.sin(yaw) * speed,
@@ -126,12 +211,28 @@ export class ArcadeFlightModel implements FlightModel {
       agl: Math.max(0, spawnPos.y),
       skimming: spawnPos.y <= 25,
     };
+
+    this.filterStates.set(state, createAngularFilterState(state, true));
+    return state;
+  }
+
+  /**
+   * Explicitly clears smoothed angular-rate inertia for a FlightState (also auto-detected on rewind/reset).
+   */
+  resetFilter(state: FlightState): void {
+    const existing = this.filterStates.get(state);
+    if (existing) {
+      resetAngularFilter(existing, state, false);
+    } else {
+      this.filterStates.set(state, createAngularFilterState(state, false));
+    }
   }
 
   /**
    * Pure, deterministic, zero-allocation quaternion fixed-step integration.
    * Mutates `state` in place per DESIGN_V2.md §3.2.
-   * Supports singularity-free 360° barrel rolls, loops, inverted flight, and Q/E yaw.
+   * Supports singularity-free 360° barrel rolls, loops, inverted flight, Q/E yaw,
+   * exponential angular-rate inertia, and C1-smooth upright assist & bank-to-turn coupling.
    */
   step(
     state: FlightState,
@@ -144,6 +245,16 @@ export class ArcadeFlightModel implements FlightModel {
       return;
     }
 
+    let filter = this.filterStates.get(state);
+    if (!filter) {
+      filter = createAngularFilterState(state, false);
+      this.filterStates.set(state, filter);
+    } else if (hasExternalStateJump(filter, state)) {
+      // State was externally reset, rewound, or teleported: clear inertia cleanly
+      resetAngularFilter(filter, state, false);
+    }
+
+    const tuning = getResponseTuning(config);
     const pitchIn = clamp(input.pitch, -1, 1);
     const rollIn = clamp(input.roll, -1, 1);
     const yawIn = clamp(input.yaw, -1, 1);
@@ -162,11 +273,32 @@ export class ArcadeFlightModel implements FlightModel {
       _q.normalize();
     }
 
-    // 1. Pilot Local Rotations (Post-multiplied — Singularity-Free 360° Aerobatics)
+    // 1. Smoothed Pilot Local Rotations (Exponential Angular-Rate Inertia, Singularity-Free 360° Aerobatics)
     // +rollIn = right wing down (-Z rotation), +pitchIn = nose up (+X), +yawIn = nose right (-Y)
-    _dqYaw.setFromAxisAngle(LOCAL_Y, -yawIn * config.yawRate * dt);
-    _dqPitch.setFromAxisAngle(LOCAL_X, pitchIn * config.pitchRate * dt);
-    _dqRoll.setFromAxisAngle(LOCAL_Z, -rollIn * config.rollRate * dt);
+    const targetRollRate = rollIn * config.rollRate;
+    const targetPitchRate = pitchIn * config.pitchRate;
+    const targetYawRate = yawIn * config.yawRate;
+
+    filter.currentRollRate +=
+      (targetRollRate - filter.currentRollRate) * expAlpha(dt, tuning.rollTau);
+    filter.currentPitchRate +=
+      (targetPitchRate - filter.currentPitchRate) * expAlpha(dt, tuning.pitchTau);
+    filter.currentYawRate +=
+      (targetYawRate - filter.currentYawRate) * expAlpha(dt, tuning.yawTau);
+
+    if (Math.abs(rollIn) < 1e-4 && Math.abs(filter.currentRollRate) < 1e-6) {
+      filter.currentRollRate = 0;
+    }
+    if (Math.abs(pitchIn) < 1e-4 && Math.abs(filter.currentPitchRate) < 1e-6) {
+      filter.currentPitchRate = 0;
+    }
+    if (Math.abs(yawIn) < 1e-4 && Math.abs(filter.currentYawRate) < 1e-6) {
+      filter.currentYawRate = 0;
+    }
+
+    _dqYaw.setFromAxisAngle(LOCAL_Y, -filter.currentYawRate * dt);
+    _dqPitch.setFromAxisAngle(LOCAL_X, filter.currentPitchRate * dt);
+    _dqRoll.setFromAxisAngle(LOCAL_Z, -filter.currentRollRate * dt);
     _q.multiply(_dqYaw).multiply(_dqPitch).multiply(_dqRoll).normalize();
 
     // Extract current world forward & up basis
@@ -201,77 +333,140 @@ export class ArcadeFlightModel implements FlightModel {
       config.afterburnerSpeed,
     );
 
-    // 3. Coordinated Bank-to-Turn Coupling (Pre-multiplied World +Y, tapers cleanly to 0 when inverted)
+    // 3. Smoothed Coordinated Bank-to-Turn Coupling (Pre-multiplied World +Y, tapers cleanly to 0 when inverted or vertical)
     const bank = computeBankAngle(_forward, _up, _horizRight, _horizUp);
+    let targetTurnYawRate = 0;
     if (bank !== null) {
       const cosBank = Math.cos(bank);
       const uprightW = smoothstep(-0.2, 0.25, cosBank);
+      const levelW = 1 - smoothstep(0.88, 0.995, Math.abs(_forward.y));
       const tanBank =
         clamp(
           Math.sin(bank) / Math.max(0.35, cosBank),
           -config.maxTanBank,
           config.maxTanBank,
-        ) * uprightW;
-      const turnYawRate =
+        ) *
+        uprightW *
+        levelW;
+      targetTurnYawRate =
         -(GRAVITY * config.turnFactor * tanBank) /
         Math.max(state.speed, config.minSpeed);
-      if (Math.abs(turnYawRate) > 1e-8) {
-        _dqTurn.setFromAxisAngle(WORLD_UP, turnYawRate * dt);
-        _q.premultiply(_dqTurn);
-      }
+    }
 
-      // 4. Gentle Hands-Off Upright Assist (Strictly Near-Level Only: |roll| < 25°, |pitch| < 20°)
+    if (!filter.hasTurnRate) {
+      filter.currentTurnYawRate = targetTurnYawRate;
+      filter.hasTurnRate = true;
+    } else {
+      filter.currentTurnYawRate +=
+        (targetTurnYawRate - filter.currentTurnYawRate) * expAlpha(dt, tuning.turnTau);
+      if (Math.abs(targetTurnYawRate) < 1e-8 && Math.abs(filter.currentTurnYawRate) < 1e-8) {
+        filter.currentTurnYawRate = 0;
+      }
+    }
+
+    if (Math.abs(filter.currentTurnYawRate) > 1e-8) {
+      _dqTurn.setFromAxisAngle(WORLD_UP, filter.currentTurnYawRate * dt);
+      _q.premultiply(_dqTurn);
+    }
+
+    // 4. Smooth Hands-Off Upright Assist (C1 smoothstep fade out by 25° bank / 20° pitch, overdamped silky settle)
+    let targetRollAssistRate = 0;
+    let targetPitchAssistRate = 0;
+    if (bank !== null) {
       const absBank = Math.abs(bank);
-      if (
-        Math.abs(rollIn) < 0.01 &&
-        absBank < config.uprightAssistMaxRollRad &&
-        Math.abs(_forward.y) < 0.85
-      ) {
-        const nextBank = moveToward(bank, 0, config.rollReturnRate * dt);
-        const deltaRoll = nextBank - bank;
-        if (Math.abs(deltaRoll) > 1e-8) {
-          _dqAssist.setFromAxisAngle(LOCAL_Z, -deltaRoll);
-          _q.multiply(_dqAssist);
-        }
+      const rollZoneW =
+        1 -
+        smoothstep(
+          config.uprightAssistMaxRollRad * 0.65,
+          config.uprightAssistMaxRollRad,
+          absBank,
+        );
+      const vertW = 1 - smoothstep(0.7, 0.88, Math.abs(_forward.y));
+      const rollCalmW = 1 - smoothstep(0.01, 0.15, Math.abs(rollIn));
+      const rollAssistW = rollZoneW * vertW * rollCalmW;
+
+      if (rollAssistW > 1e-6 && config.rollReturnRate > 0) {
+        targetRollAssistRate =
+          -config.rollReturnRate *
+          Math.tanh((ASSIST_SETTLE_GAIN * bank) / config.rollReturnRate) *
+          rollAssistW;
       }
 
       const currentPitch = Math.asin(clamp(_forward.y, -1, 1));
-      if (
-        Math.abs(pitchIn) < 0.01 &&
-        absBank < config.uprightAssistMaxRollRad &&
-        Math.abs(currentPitch) < config.uprightAssistMaxPitchRad
-      ) {
-        const nextPitch = moveToward(
-          currentPitch,
-          0,
-          config.pitchReturnRate * 0.45 * dt,
-        );
-        const deltaPitch = nextPitch - currentPitch;
-        if (Math.abs(deltaPitch) > 1e-8) {
-          // Recompute horizontal right after world-Y turn so pitch nudge stays purely vertical
-          _forward.copy(LOCAL_FWD).applyQuaternion(_q);
-          if (Math.abs(_forward.y) < 0.99) {
-            _horizRight.crossVectors(_forward, WORLD_UP).normalize();
-            _dqAssist.setFromAxisAngle(_horizRight, deltaPitch);
-            _q.premultiply(_dqAssist);
-          }
-        }
+      const absPitch = Math.abs(currentPitch);
+      const pitchZoneW =
+        (1 -
+          smoothstep(
+            config.uprightAssistMaxPitchRad * 0.65,
+            config.uprightAssistMaxPitchRad,
+            absPitch,
+          )) *
+        rollZoneW;
+      const pitchCalmW = 1 - smoothstep(0.01, 0.15, Math.abs(pitchIn));
+      const pitchAssistW = pitchZoneW * pitchCalmW;
+      const maxPitchAssist = config.pitchReturnRate * 0.45;
+
+      if (pitchAssistW > 1e-6 && maxPitchAssist > 0) {
+        targetPitchAssistRate =
+          -maxPitchAssist *
+          Math.tanh((ASSIST_SETTLE_GAIN * currentPitch) / maxPitchAssist) *
+          pitchAssistW;
+      }
+    }
+
+    const assistAlpha = expAlpha(dt, tuning.assistTau);
+    filter.currentRollAssistRate +=
+      (targetRollAssistRate - filter.currentRollAssistRate) * assistAlpha;
+    filter.currentPitchAssistRate +=
+      (targetPitchAssistRate - filter.currentPitchAssistRate) * assistAlpha;
+
+    if (
+      Math.abs(targetRollAssistRate) < 1e-8 &&
+      Math.abs(filter.currentRollAssistRate) < 1e-7
+    ) {
+      filter.currentRollAssistRate = 0;
+    }
+    if (
+      Math.abs(targetPitchAssistRate) < 1e-8 &&
+      Math.abs(filter.currentPitchAssistRate) < 1e-7
+    ) {
+      filter.currentPitchAssistRate = 0;
+    }
+
+    if (Math.abs(filter.currentRollAssistRate) > 1e-8) {
+      _dqAssist.setFromAxisAngle(LOCAL_Z, -filter.currentRollAssistRate * dt);
+      _q.multiply(_dqAssist);
+    }
+
+    if (Math.abs(filter.currentPitchAssistRate) > 1e-8) {
+      // Recompute horizontal right after world-Y turn so pitch nudge stays purely vertical
+      _forward.copy(LOCAL_FWD).applyQuaternion(_q);
+      if (Math.abs(_forward.y) < 0.99) {
+        _horizRight.crossVectors(_forward, WORLD_UP).normalize();
+        _dqAssist.setFromAxisAngle(_horizRight, filter.currentPitchAssistRate * dt);
+        _q.premultiply(_dqAssist);
       }
     }
 
     // Recompute forward after turn & assist
     _forward.copy(LOCAL_FWD).applyQuaternion(_q);
 
-    // 5. Soft Stall Prevention (gentle nose drop around horizontal right axis)
+    // 5. Soft Stall Prevention (smoothly weighted gentle nose drop around horizontal right axis)
     if (
       state.speed < config.minSpeed * 1.12 &&
       _forward.y > 0.08 &&
       Math.abs(_forward.y) < 0.995
     ) {
-      _horizRight.crossVectors(_forward, WORLD_UP).normalize();
-      _dqAux.setFromAxisAngle(_horizRight, -config.stallNoseDropRate * dt);
-      _q.premultiply(_dqAux);
-      _forward.copy(LOCAL_FWD).applyQuaternion(_q);
+      const speedW =
+        1 - smoothstep(config.minSpeed * 0.95, config.minSpeed * 1.12, state.speed);
+      const pitchW = smoothstep(0.08, 0.25, _forward.y);
+      const stallDrop = config.stallNoseDropRate * speedW * pitchW * dt;
+      if (stallDrop > 1e-8) {
+        _horizRight.crossVectors(_forward, WORLD_UP).normalize();
+        _dqAux.setFromAxisAngle(_horizRight, -stallDrop);
+        _q.premultiply(_dqAux);
+        _forward.copy(LOCAL_FWD).applyQuaternion(_q);
+      }
     }
 
     // 6. Soft Altitude Ceiling (560 m -> 650 m): smoothly lower nose toward horizon
@@ -304,12 +499,12 @@ export class ArcadeFlightModel implements FlightModel {
       }
     }
 
-    // 7. Corridor Lateral Return Cushion (safe even when inverted)
+    // 7. Corridor Lateral Return Cushion (C1 smooth entry, safe even when inverted)
     if (corridorHalfWidth !== undefined && corridorHalfWidth > CORRIDOR_MARGIN_M) {
       const absX = Math.abs(state.position.x);
       const cushionStart = corridorHalfWidth - CORRIDOR_MARGIN_M;
       if (absX > cushionStart) {
-        const excess = clamp((absX - cushionStart) / CORRIDOR_MARGIN_M, 0, 1);
+        const excess = smoothstep(0, 1, (absX - cushionStart) / CORRIDOR_MARGIN_M);
         const horizLen = Math.hypot(_forward.x, _forward.z);
         if (horizLen > 0.05) {
           // Desired inward heading in XZ: back toward x = 0 with gentle North (-Z) bias
@@ -367,5 +562,14 @@ export class ArcadeFlightModel implements FlightModel {
     if (finalBank !== null) {
       state.roll = finalBank;
     }
+
+    // Record last integrated pose for external reset/rewind detection
+    filter.lastQx = state.quaternion.x;
+    filter.lastQy = state.quaternion.y;
+    filter.lastQz = state.quaternion.z;
+    filter.lastQw = state.quaternion.w;
+    filter.lastPx = state.position.x;
+    filter.lastPy = state.position.y;
+    filter.lastPz = state.position.z;
   }
 }
