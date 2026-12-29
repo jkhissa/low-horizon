@@ -13,6 +13,7 @@ import type {
 import { clamp, fbm2D01, lerpHexColor, ridge2D, SeededRNG, smoothstep } from '../prng';
 import {
   applyDensityScale,
+  ColoredGeometryPart,
   composePartMatrix,
   createShuffledInstancedMesh,
   DensityHandle,
@@ -33,8 +34,13 @@ import {
   ATLAS_WALL_UV,
   createBaikalIceTexture,
   createBuildingAtlasTexture,
+  createRoadAtlasTexture,
   createTerrainDetailTexture,
+  createVegetationAtlasTexture,
+  ROAD_STRIP_SIB,
 } from '../proceduralTextures';
+import { buildRoadNetworkMesh, PlazaSpec, RoadPoint, RoadSpec, smoothPath } from '../roads';
+import { buildConiferTreeGeometry } from '../vegetation';
 import { createBeaconVisual, createSkyDome } from '../skyAndBeacon';
 import { createSkimFx } from '../skimFx';
 import {
@@ -57,13 +63,14 @@ export const SIBERIAN_TUNDRA_META: BiomeMeta = {
   seed: SEED,
 };
 
+// v1.2 crisp sub-arctic dawn visibility revealing distant Baikal peaks & horizon
 const ATMOSPHERE: AtmosphereConfig = {
   skyZenithHex: 0x5580b2,
   skyHorizonHex: 0xf2c8b4,
   sunGlowHex: 0xffe5ba,
   fogColorHex: 0xcddae8,
-  fogNear: 1150,
-  fogFar: 3950,
+  fogNear: 1400,
+  fogFar: 6600,
   sunDirection: { x: 0.64, y: 0.21, z: -0.74 },
   sunColorHex: 0xffe4ba,
   sunIntensity: 1.5,
@@ -100,25 +107,33 @@ const COVE_VILLAGES: readonly CoveVillageSite[] = [
     name: 'Listvyanka Cove',
     z: -20,
     shoreX: 165,
-    centerX: 235,
-    lanes: 3,
-    cabinsPerLane: 6,
+    centerX: 255,
+    lanes: 4,
+    cabinsPerLane: 12,
+  },
+  {
+    name: 'Turka Taiga Cove',
+    z: -1650,
+    shoreX: eastShoreX(-1650),
+    centerX: eastShoreX(-1650) + 108,
+    lanes: 4,
+    cabinsPerLane: 11,
   },
   {
     name: 'Olkhon Shelter Cove',
     z: -3150,
     shoreX: eastShoreX(-3150),
-    centerX: eastShoreX(-3150) + 92,
-    lanes: 2,
-    cabinsPerLane: 7,
+    centerX: eastShoreX(-3150) + 108,
+    lanes: 4,
+    cabinsPerLane: 12,
   },
   {
     name: 'Severobaikalsk Bay',
     z: -6300,
     shoreX: eastShoreX(-6300),
-    centerX: eastShoreX(-6300) + 88,
-    lanes: 2,
-    cabinsPerLane: 7,
+    centerX: eastShoreX(-6300) + 108,
+    lanes: 4,
+    cabinsPerLane: 12,
   },
 ];
 
@@ -153,14 +168,14 @@ function sampleTerrainHeight(x: number, z: number): number {
     h = Math.max(h, -3.5 * (1 - landMask) + shoreSlope);
   }
 
-  // Gently terraced sheltered cove shelves for all 3 lakeside timber villages (y in [4, 18 m])
+  // Gently terraced sheltered cove shelves for all 4 lakeside timber villages (y in [4, 20 m])
   for (let i = 0; i < COVE_VILLAGES.length; i++) {
     const cv = COVE_VILLAGES[i]!;
-    const dist = Math.hypot((x - cv.centerX) * 0.72, (z - cv.z) * 0.58);
-    if (dist < 220) {
-      const shelf = 1 - smoothstep(95, 220, dist);
-      const inlandFrac = clamp((x - cv.shoreX) / 145, 0, 1);
-      const target = x > cv.shoreX + 8 ? 5.2 + inlandFrac * 11.5 : -2.6;
+    const dist = Math.hypot((x - cv.centerX) * 0.65, (z - cv.z) * 0.48);
+    if (dist < 260) {
+      const shelf = 1 - smoothstep(125, 260, dist);
+      const inlandFrac = clamp((x - cv.shoreX) / 185, 0, 1);
+      const target = x > cv.shoreX + 8 ? 5.0 + inlandFrac * 13.5 : -2.6;
       h = h * (1 - shelf * 0.78) + target * (shelf * 0.78);
     }
   }
@@ -182,7 +197,6 @@ function sampleColorHex(x: number, z: number, height: number, slope: number): nu
     return 0x5c809a; // lakebed under ice
   }
 
-  // Exposed dark Siberian granite cliffs
   if (slope > 0.52) {
     return lerpHexColor(0x465260, 0x768594, smoothstep(0.52, 0.88, slope));
   }
@@ -191,100 +205,16 @@ function sampleColorHex(x: number, z: number, height: number, slope: number): nu
   const forestMask = sampleForestDensity(x, z, SEED + 701);
 
   if (height < 28) {
-    // Wind-drifted lakeside snow & subtle mossy pine-needle taiga floor
     let col = lerpHexColor(0xd0e0ed, 0xedf3fa, smoothstep(0.22, 0.72, snowPatch));
-    col = lerpHexColor(col, 0x9ab0b8, forestMask * 0.25);
+    col = lerpHexColor(col, 0x95adb6, forestMask * 0.28);
     return col;
   }
   if (height > 125) {
-    // High alpine dawn-rose sunlit snowcaps
     return lerpHexColor(0xe6eff8, 0xfaeee6, smoothstep(125, 225, height));
   }
-  // Mid-elevation snow-dusted ridges
   let col = lerpHexColor(0xd5e2ee, 0x62707e, smoothstep(0.28, 0.52, slope));
   col = lerpHexColor(col, 0xf0f6fc, snowPatch * 0.35);
   return col;
-}
-
-function buildSiberianSpruceGeometry(): THREE.BufferGeometry {
-  return mergeColoredGeometries([
-    {
-      geometry: new THREE.CylinderGeometry(0.15, 0.26, 1.5, 5, 1, true),
-      color: 0x4f3829,
-      matrix: composePartMatrix(0, 0.75, 0),
-    },
-    {
-      geometry: new THREE.ConeGeometry(1.18, 2.3, 6, 1, true),
-      color: 0x24403d,
-      matrix: composePartMatrix(0, 2.1, 0),
-    },
-    {
-      geometry: new THREE.ConeGeometry(0.96, 2.1, 6, 1, true),
-      color: 0x2d4e4a,
-      matrix: composePartMatrix(0, 3.35, 0),
-    },
-    {
-      geometry: new THREE.ConeGeometry(0.72, 1.75, 6, 1, true),
-      color: 0x395e58,
-      matrix: composePartMatrix(0, 4.45, 0),
-    },
-    {
-      // Snow-laden upper crown
-      geometry: new THREE.ConeGeometry(0.55, 1.35, 6, 1, true),
-      color: 0xe2edf8,
-      matrix: composePartMatrix(0, 5.15, 0),
-    },
-  ]);
-}
-
-function buildSnowPineGeometry(): THREE.BufferGeometry {
-  return mergeColoredGeometries([
-    {
-      geometry: new THREE.CylinderGeometry(0.14, 0.22, 1.3, 5, 1, true),
-      color: 0x523b2c,
-      matrix: composePartMatrix(0, 0.65, 0),
-    },
-    {
-      geometry: new THREE.ConeGeometry(1.1, 1.9, 6, 1, true),
-      color: 0x2d4a46,
-      matrix: composePartMatrix(0, 1.75, 0),
-    },
-    {
-      geometry: new THREE.ConeGeometry(0.88, 1.7, 6, 1, true),
-      color: 0x3a5b56,
-      matrix: composePartMatrix(0, 2.75, 0),
-    },
-    {
-      geometry: new THREE.ConeGeometry(0.68, 1.35, 6, 1, true),
-      color: 0xe6f0fa,
-      matrix: composePartMatrix(0, 3.65, 0),
-    },
-  ]);
-}
-
-function buildFrostLarchGeometry(): THREE.BufferGeometry {
-  return mergeColoredGeometries([
-    {
-      geometry: new THREE.CylinderGeometry(0.12, 0.2, 1.4, 5, 1, true),
-      color: 0x594232,
-      matrix: composePartMatrix(0, 0.7, 0),
-    },
-    {
-      geometry: new THREE.ConeGeometry(0.95, 2.2, 5, 1, true),
-      color: 0x53665b,
-      matrix: composePartMatrix(0, 2.0, 0),
-    },
-    {
-      geometry: new THREE.ConeGeometry(0.72, 1.8, 5, 1, true),
-      color: 0x99a395,
-      matrix: composePartMatrix(0, 3.25, 0),
-    },
-    {
-      geometry: new THREE.ConeGeometry(0.5, 1.25, 5, 1, true),
-      color: 0xecf2f8,
-      matrix: composePartMatrix(0, 4.15, 0),
-    },
-  ]);
 }
 
 function buildPressureRidgeGeometry(): THREE.BufferGeometry {
@@ -307,36 +237,149 @@ function buildPressureRidgeGeometry(): THREE.BufferGeometry {
   ]);
 }
 
-/** Textured Siberian log cabin with carved warm-lit windows, snow-blanketed gabled roof, porch & chimney. */
+/**
+ * v1.2 Realistic Siberian Log Cabin (Izba):
+ * Stone foundation plinth, horizontal log walls with projecting cross-notched corner ends,
+ * wide overhanging snow-laden gabled roof with carved timber bargeboards, covered front porch
+ * with support posts & pitched porch overhang, entry steps, and rustic stone chimney.
+ */
 function buildTimberCabinGeometry(): THREE.BufferGeometry {
-  const roofPrism = new THREE.CylinderGeometry(5.6, 5.6, 11.4, 3);
+  const roofPrism = new THREE.CylinderGeometry(6.3, 6.3, 12.6, 3);
   return mergeColoredGeometries([
-    // Log walls using procedural Siberian timber facade atlas
+    // Fieldstone foundation plinth (anchors cleanly on snowy slopes)
     {
-      geometry: new THREE.BoxGeometry(10.5, 5.2, 8.2),
-      color: 0xffffff,
-      matrix: composePartMatrix(0, 2.6, 0),
+      geometry: new THREE.BoxGeometry(11.0, 1.4, 8.8),
+      color: 0x777d84,
+      matrix: composePartMatrix(0, 0.2, 0),
       uvRect: ATLAS_WALL_UV,
     },
-    // Snow-blanketed pitched gable roof
+    // Main timber log walls
+    {
+      geometry: new THREE.BoxGeometry(10.5, 5.1, 8.2),
+      color: 0xffffff,
+      matrix: composePartMatrix(0, 3.2, 0),
+      uvRect: ATLAS_WALL_UV,
+    },
+    // Cross-notched projecting corner log ends (distinctive Siberian izba silhouette)
+    {
+      geometry: new THREE.BoxGeometry(11.5, 4.9, 0.8),
+      color: 0x6f4b32,
+      matrix: composePartMatrix(0, 3.2, 3.9),
+      uvRect: ATLAS_WALL_UV,
+    },
+    {
+      geometry: new THREE.BoxGeometry(11.5, 4.9, 0.8),
+      color: 0x6f4b32,
+      matrix: composePartMatrix(0, 3.2, -3.9),
+      uvRect: ATLAS_WALL_UV,
+    },
+    // Wide overhanging snow-blanketed pitched gable roof
     {
       geometry: roofPrism,
       color: 0xffffff,
-      matrix: composePartMatrix(0, 6.45, 0, Math.PI / 6, 0, Math.PI / 2, 0.72, 1.0, 1.04),
+      matrix: composePartMatrix(0, 7.25, 0, Math.PI / 6, 0, Math.PI / 2, 0.72, 1.0, 1.08),
       uvRect: ATLAS_ROOF_UV,
     },
-    // Timber front porch overhang
+    // Timber ridge beam + gable eaves trim
     {
-      geometry: new THREE.BoxGeometry(4.2, 2.6, 2.4),
-      color: 0x865d3f,
-      matrix: composePartMatrix(0, 1.3, 5.0),
+      geometry: new THREE.BoxGeometry(12.9, 0.45, 0.55),
+      color: 0x5c3c26,
+      matrix: composePartMatrix(0, 9.7, 0),
       uvRect: ATLAS_WALL_UV,
     },
-    // Stone chimney
+    // Covered timber front porch deck + steps
     {
-      geometry: new THREE.BoxGeometry(1.5, 4.4, 1.5),
-      color: 0x6f767d,
-      matrix: composePartMatrix(2.8, 7.6, -1.5),
+      geometry: new THREE.BoxGeometry(5.6, 0.8, 3.2),
+      color: 0x7b5438,
+      matrix: composePartMatrix(0, 0.9, 5.5),
+      uvRect: ATLAS_WALL_UV,
+    },
+    {
+      geometry: new THREE.BoxGeometry(3.4, 0.45, 1.1),
+      color: 0x8b6244,
+      matrix: composePartMatrix(0, 0.45, 7.3),
+      uvRect: ATLAS_WALL_UV,
+    },
+    // Twin porch support posts + pitched snow-dusted porch overhang roof
+    {
+      geometry: new THREE.BoxGeometry(0.45, 3.4, 0.45),
+      color: 0x63412a,
+      matrix: composePartMatrix(-2.3, 2.8, 6.7),
+      uvRect: ATLAS_WALL_UV,
+    },
+    {
+      geometry: new THREE.BoxGeometry(0.45, 3.4, 0.45),
+      color: 0x63412a,
+      matrix: composePartMatrix(2.3, 2.8, 6.7),
+      uvRect: ATLAS_WALL_UV,
+    },
+    {
+      geometry: new THREE.BoxGeometry(6.4, 0.55, 3.8),
+      color: 0xf0f6fc,
+      matrix: composePartMatrix(0, 4.7, 5.6, 0.24, 0, 0),
+      uvRect: ATLAS_ROOF_UV,
+    },
+    // Rustic stone chimney with snow cap
+    {
+      geometry: new THREE.BoxGeometry(1.6, 4.8, 1.6),
+      color: 0x707880,
+      matrix: composePartMatrix(2.8, 8.4, -1.6),
+      uvRect: ATLAS_WALL_UV,
+    },
+    {
+      geometry: new THREE.BoxGeometry(1.9, 0.35, 1.9),
+      color: 0xe6eff8,
+      matrix: composePartMatrix(2.8, 10.9, -1.6),
+      uvRect: ATLAS_ROOF_UV,
+    },
+  ]);
+}
+
+/**
+ * v1.2 Siberian Timber Barn & Stacked-Firewood Shed:
+ * Heavy-timber barn with steep snow-laden overhanging roof, double barn doors, and side lean-to
+ * woodshed housing stacked split firewood.
+ */
+function buildTimberBarnGeometry(): THREE.BufferGeometry {
+  const roofPrism = new THREE.CylinderGeometry(5.2, 5.2, 10.8, 3);
+  return mergeColoredGeometries([
+    {
+      geometry: new THREE.BoxGeometry(9.6, 1.0, 7.6),
+      color: 0x6e757c,
+      matrix: composePartMatrix(0, 0.1, 0),
+      uvRect: ATLAS_WALL_UV,
+    },
+    {
+      geometry: new THREE.BoxGeometry(9.2, 4.6, 7.2),
+      color: 0xdecfc2,
+      matrix: composePartMatrix(0, 2.7, 0),
+      uvRect: ATLAS_WALL_UV,
+    },
+    // Wide snow-laden barn gable roof
+    {
+      geometry: roofPrism,
+      color: 0xffffff,
+      matrix: composePartMatrix(0, 6.2, 0, Math.PI / 6, 0, Math.PI / 2, 0.72, 1.0, 1.04),
+      uvRect: ATLAS_ROOF_UV,
+    },
+    // Side lean-to woodshed shelter + firewood stack
+    {
+      geometry: new THREE.BoxGeometry(3.4, 2.2, 5.6),
+      color: 0x8d6342,
+      matrix: composePartMatrix(5.9, 1.4, 0),
+      uvRect: ATLAS_WALL_UV,
+    },
+    {
+      geometry: new THREE.BoxGeometry(4.2, 0.5, 6.4),
+      color: 0xedf4fa,
+      matrix: composePartMatrix(6.1, 3.0, 0, 0, 0, -0.28),
+      uvRect: ATLAS_ROOF_UV,
+    },
+    // Double barn door trim
+    {
+      geometry: new THREE.BoxGeometry(3.4, 3.4, 0.35),
+      color: 0x5c3c26,
+      matrix: composePartMatrix(0, 2.1, 3.65),
       uvRect: ATLAS_WALL_UV,
     },
   ]);
@@ -351,11 +394,11 @@ export function createSiberianTundraWorld(): BiomeWorld {
   const cylinders: ObstacleCylinder[] = [];
   const boxes: ObstacleBox[] = [];
 
-  // 1. Sub-Arctic Sunrise Sky Dome (1 draw call)
+  // 1. Sub-Arctic Sunrise Sky Dome (8600 m radius, 1 draw call)
   const sky = createSkyDome(ATMOSPHERE);
   root.add(sky.mesh);
 
-  // 2. Smooth High-Res Chunked Terrain (144x48/chunk, snow grain detail + bump, receives shadows)
+  // 2. Smooth High-Res Chunked Terrain (1024x1024 snow grain detail + bump, receives shadows)
   const terrainTex = createTerrainDetailTexture('tundra', SEED + 101);
   const terrain = buildChunkedTerrain(
     sampleTerrainHeight,
@@ -364,22 +407,24 @@ export function createSiberianTundraWorld(): BiomeWorld {
     {
       map: terrainTex.map,
       bumpMap: terrainTex.bumpMap,
-      bumpScale: 0.5,
+      bumpScale: 0.52,
       roughness: 0.88,
       metalness: 0.03,
     },
   );
   root.add(terrain.group);
 
-  // 3. Crystalline Frozen Lake Baikal Surface w/ Multi-Layered Fracture Texture (1 draw call)
+  // 3. Crystalline Frozen Lake Baikal Surface spanning full extended horizon (1 draw call)
   const iceTex = createBaikalIceTexture(SEED + 555);
-  const iceGeom = new THREE.PlaneGeometry(3200, 10200, 1, 1);
+  if (iceTex.map) iceTex.map.repeat.set(28, 46);
+  if (iceTex.bumpMap) iceTex.bumpMap.repeat.set(28, 46);
+  const iceGeom = new THREE.PlaneGeometry(5400, 12600, 1, 1);
   iceGeom.rotateX(-Math.PI / 2);
   const iceMat = new THREE.MeshStandardMaterial({
     color: iceTex.map ? 0xf2f9ff : 0x9bc4dc,
     map: iceTex.map,
     bumpMap: iceTex.bumpMap,
-    bumpScale: 0.5,
+    bumpScale: 0.52,
     roughness: 0.26,
     metalness: 0.08,
     emissive: 0x1d3448,
@@ -387,7 +432,7 @@ export function createSiberianTundraWorld(): BiomeWorld {
   });
   const iceMesh = new THREE.Mesh(iceGeom, iceMat);
   iceMesh.name = 'sib-baikal-ice';
-  iceMesh.position.set(-220, 0, -4300);
+  iceMesh.position.set(-220, 0, -4600);
   iceMesh.receiveShadow = true;
   iceMesh.frustumCulled = false;
   root.add(iceMesh);
@@ -401,7 +446,7 @@ export function createSiberianTundraWorld(): BiomeWorld {
     { x: -280, z: -6150, r: 46, h: 38 },
     { x: 85, z: -7150, r: 38, h: 34 },
   ];
-  const islandParts: Array<{ geometry: THREE.BufferGeometry; color: number; matrix: THREE.Matrix4 }> = [];
+  const islandParts: ColoredGeometryPart[] = [];
   for (const isl of islandSpecs) {
     islandParts.push(
       {
@@ -439,12 +484,12 @@ export function createSiberianTundraWorld(): BiomeWorld {
   islandsMesh.frustumCulled = false;
   root.add(islandsMesh);
 
-  // 5. ~240 Instanced Ice Pressure Ridges across frozen Baikal (1 draw call)
+  // 5. ~260 Instanced Ice Pressure Ridges across frozen Baikal (1 draw call)
   const ridgePlacements: InstancePlacement[] = [];
   let ridgeAttempts = 0;
-  while (ridgePlacements.length < 240 && ridgeAttempts < 1600) {
+  while (ridgePlacements.length < 260 && ridgeAttempts < 1800) {
     ridgeAttempts++;
-    const z = rng.range(250, -7800);
+    const z = rng.range(450, -8200);
     const eS = eastShoreX(z);
     const wS = westShoreX(z);
     const x = rng.range(wS + 75, eS - 75);
@@ -482,28 +527,130 @@ export function createSiberianTundraWorld(): BiomeWorld {
   densityHandles.push(ridgeHandle);
   root.add(ridgeHandle.mesh);
 
-  // 6. Three Human-Planned Sheltered Cove Timber Villages (Docks, Lanes, Fences, Cabins & Smoke)
+  // 6. Snow-Rutted & Packed Dirt Village Roads, Boardwalks & Taiga Forest Paths (1 draw call)
+  const roads: RoadSpec[] = [];
+  const plazas: PlazaSpec[] = [];
+
+  // 6a. Long winding snow-rutted coastal dirt road linking all 4 east-shore cove villages
+  const coastalRoadPts: RoadPoint[] = [];
+  for (let z = 140; z >= -6540; z -= 140) {
+    coastalRoadPts.push({
+      x: eastShoreX(z) + 34 + Math.sin(z * 0.0032) * 10,
+      z,
+    });
+  }
+  roads.push({
+    points: smoothPath(coastalRoadPts, 5),
+    width: 7.8,
+    strip: ROAD_STRIP_SIB.snowRut,
+    tileLengthM: 18,
+  });
+
+  // 6b. Per-village timber dock boardwalk, snow-rutted lanes, turning square & forest logging path
+  for (const cv of COVE_VILLAGES) {
+    const halfSpan = ((cv.cabinsPerLane - 1) * 21) * 0.5;
+    // Timber plank boardwalk leading from the lakeside dock up to the village turning square
+    roads.push({
+      points: [
+        { x: cv.shoreX + 10, z: cv.z },
+        { x: cv.shoreX + 54, z: cv.z },
+      ],
+      width: 5.5,
+      strip: ROAD_STRIP_SIB.planks,
+      tileLengthM: 10,
+    });
+    // Central cross road penetrating all terraced cabin lanes
+    roads.push({
+      points: [
+        { x: cv.shoreX + 34, z: cv.z },
+        { x: cv.shoreX + 52 + cv.lanes * 30, z: cv.z },
+      ],
+      width: 7.5,
+      strip: ROAD_STRIP_SIB.snowRut,
+      tileLengthM: 16,
+    });
+    // Packed dirt & snow-rutted terraced village lanes between rows of timber cabins
+    for (let lane = 0; lane < cv.lanes; lane++) {
+      const roadX = cv.shoreX + 36 + lane * 30;
+      roads.push({
+        points: [
+          { x: roadX, z: cv.z - halfSpan - 18 },
+          { x: roadX, z: cv.z + halfSpan + 18 },
+        ],
+        width: lane === 0 ? 7.2 : 6.0,
+        strip: lane % 2 === 0 ? ROAD_STRIP_SIB.snowRut : ROAD_STRIP_SIB.dirt,
+        tileLengthM: 15,
+      });
+    }
+    // Snowy forest logging / trapper trail climbing from the back of the village into the taiga
+    const backX = cv.shoreX + 46 + cv.lanes * 30;
+    roads.push({
+      points: smoothPath(
+        [
+          { x: backX - 14, z: cv.z },
+          { x: backX + 70, z: cv.z - 55 },
+          { x: backX + 160, z: cv.z - 120 },
+          { x: backX + 250, z: cv.z - 70 },
+          { x: backX + 340, z: cv.z - 160 },
+        ],
+        6,
+      ),
+      width: 5.2,
+      strip: ROAD_STRIP_SIB.snowPath,
+      tileLengthM: 14,
+    });
+    plazas.push({ x: cv.shoreX + 48, z: cv.z, radius: 15, strip: ROAD_STRIP_SIB.dirt, tileM: 12 });
+  }
+
+  // Point B Outpost winter access track & courtyard
+  plazas.push({ x: OUTPOST_X, z: OUTPOST_Z, radius: 40, strip: ROAD_STRIP_SIB.snowRut, tileM: 14 });
+  roads.push({
+    points: smoothPath(
+      [
+        { x: OUTPOST_X, z: OUTPOST_Z + 38 },
+        { x: OUTPOST_X + 24, z: OUTPOST_Z + 105 },
+        { x: OUTPOST_X + 42, z: OUTPOST_Z + 165 },
+      ],
+      6,
+    ),
+    width: 6.5,
+    strip: ROAD_STRIP_SIB.snowRut,
+    tileLengthM: 15,
+  });
+
+  const sibRoadTex = createRoadAtlasTexture('tundra', SEED + 777);
+  const roadNetworkMesh = buildRoadNetworkMesh(roads, plazas, sampleTerrainHeight, {
+    name: 'sib-road-network',
+    map: sibRoadTex.map,
+    bumpMap: sibRoadTex.bumpMap,
+    bumpScale: 0.6,
+    roughness: 0.9,
+    fallbackHex: 0x9c8e80,
+    skip: (x, z) => sampleTerrainHeight(x, z) < 0.8,
+    stepM: 8,
+  });
+  root.add(roadNetworkMesh);
+
+  // 7. Four Fuller Sheltered Cove Timber Villages (~145-175 cabins, barns, sheds, docks & smoke)
   const cabinPlacements: InstancePlacement[] = [];
+  const barnPlacements: InstancePlacement[] = [];
   const chimneys: ChimneyEmitter[] = [];
-  const villageInfraParts: Array<{ geometry: THREE.BufferGeometry; color: number; matrix: THREE.Matrix4 }> = [];
+  const villageInfraParts: ColoredGeometryPart[] = [];
 
   for (const cv of COVE_VILLAGES) {
-    // 6a. Wooden lakeside dock / jetty extending onto Lake Baikal ice + boathouse
+    // 7a. Wooden lakeside dock / jetty extending onto Lake Baikal ice + boathouse + woodpile
     const dockX = cv.shoreX - 10;
     villageInfraParts.push(
-      // Main timber jetty pier
       {
         geometry: new THREE.BoxGeometry(52, 1.4, 7.5),
         color: 0x6e4b32,
         matrix: composePartMatrix(dockX, 1.2, cv.z),
       },
-      // Cross-T dock head
       {
         geometry: new THREE.BoxGeometry(10, 1.4, 24),
         color: 0x7a5439,
         matrix: composePartMatrix(dockX - 24, 1.2, cv.z),
       },
-      // Lakeside wooden boathouse shed at dock root
       {
         geometry: new THREE.BoxGeometry(12, 5.2, 10),
         color: 0x734d33,
@@ -515,7 +662,6 @@ export function createSiberianTundraWorld(): BiomeWorld {
         matrix: composePartMatrix(cv.shoreX + 20, 8.2, cv.z + 18, 0, Math.PI / 4, 0),
       },
     );
-    // Wooden dock pilings
     for (let px = -24; px <= 16; px += 10) {
       villageInfraParts.push(
         {
@@ -531,45 +677,60 @@ export function createSiberianTundraWorld(): BiomeWorld {
       );
     }
 
-    // 6b. Structured lakeside lanes of clustered log cabins facing the lake
+    // 7b. Structured lakeside lanes of log cabins + barns & woodsheds flanking the village dirt roads
     for (let lane = 0; lane < cv.lanes; lane++) {
-      const laneX = cv.shoreX + 46 + lane * 34;
-      const halfSpan = ((cv.cabinsPerLane - 1) * 24) * 0.5;
+      // Houses sit 14 m east of each lane's dirt road (road at shoreX + 36 + lane * 30)
+      const laneX = cv.shoreX + 50 + lane * 30;
+      const halfSpan = ((cv.cabinsPerLane - 1) * 21) * 0.5;
 
-      // Wooden fence lines running along the village lane
+      // Wooden post-and-rail fence lines bordering each cabin row
       villageInfraParts.push({
-        geometry: new THREE.BoxGeometry(0.6, 1.5, halfSpan * 1.9),
+        geometry: new THREE.BoxGeometry(0.6, 1.5, halfSpan * 1.92),
         color: 0x694a33,
-        matrix: composePartMatrix(laneX - 11, Math.max(4, sampleTerrainHeight(laneX - 11, cv.z)) + 0.6, cv.z),
+        matrix: composePartMatrix(laneX - 9.5, Math.max(4, sampleTerrainHeight(laneX - 9.5, cv.z)) + 0.6, cv.z),
       });
 
       for (let slot = 0; slot < cv.cabinsPerLane; slot++) {
-        // Leave central lane path open leading straight to the dock
-        const lz = cv.z - halfSpan + slot * 24;
-        if (Math.abs(lz - cv.z) < 8 && lane === 0) continue;
+        const lz = cv.z - halfSpan + slot * 21;
+        // Leave central dock-approach road & village square completely clear
+        if (Math.abs(lz - cv.z) < 11) continue;
 
-        const cx = laneX + rng.range(-3.0, 3.0);
-        const cz = lz + rng.range(-2.2, 2.2);
+        const cx = laneX + rng.range(-2.2, 2.2);
+        const cz = lz + rng.range(-1.8, 1.8);
         const cy = sampleTerrainHeight(cx, cz);
-        if (cy < 2.2 || cy > 34) continue;
+        if (cy < 2.2 || cy > 44) continue;
 
         const s = rng.range(0.92, 1.16);
-        // Face west toward the frozen lake (-X) with subtle organic alignment
         const ry = -Math.PI / 2 + rng.range(-0.14, 0.14);
-        cabinPlacements.push({
-          x: cx,
-          y: cy - 0.6,
-          z: cz,
-          ry,
-          sx: s,
-          sy: s,
-          sz: s,
-          colorHex: rng.pick([0xffffff, 0xf7efe6, 0xeee5dc]),
-        });
 
-        // Chimney smoke rising from cozy cabins
-        if ((slot + lane) % 2 === 0 || cv.z === -20) {
-          chimneys.push({ x: cx, y: cy + 9.4 * s, z: cz });
+        // Mix of cozy Siberian log cabins (~74%) and timber barns/woodsheds (~26%, mostly on outer lanes)
+        const isBarn = (lane >= cv.lanes - 1 && slot % 2 === 1) || (lane > 0 && slot % 4 === 3);
+        if (isBarn) {
+          barnPlacements.push({
+            x: cx,
+            y: cy - 0.55,
+            z: cz,
+            ry,
+            sx: s,
+            sy: s,
+            sz: s,
+            colorHex: rng.pick([0xffffff, 0xf2e7dc, 0xe8ded2]),
+          });
+        } else {
+          cabinPlacements.push({
+            x: cx,
+            y: cy - 0.55,
+            z: cz,
+            ry,
+            sx: s,
+            sy: s,
+            sz: s,
+            colorHex: rng.pick([0xffffff, 0xf7efe6, 0xeee5dc]),
+          });
+
+          if ((slot + lane) % 2 === 0 || cv.z === -20) {
+            chimneys.push({ x: cx, y: cy + 10.6 * s, z: cz });
+          }
         }
       }
     }
@@ -586,48 +747,62 @@ export function createSiberianTundraWorld(): BiomeWorld {
   root.add(villageInfraMesh);
 
   const timberAtlas = createBuildingAtlasTexture('timber', 'snow-timber', SEED + 401);
+  const timberMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: timberAtlas,
+    roughness: 0.84,
+    metalness: 0.03,
+  });
   const cabinHandle = createShuffledInstancedMesh(
     buildTimberCabinGeometry(),
-    new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      map: timberAtlas,
-      roughness: 0.84,
-      metalness: 0.03,
-    }),
+    timberMat,
     cabinPlacements,
     rng,
     'sib-timber-cabins',
     { castShadow: true, receiveShadow: true },
   );
-  densityHandles.push(cabinHandle);
-  root.add(cabinHandle.mesh);
+  const barnHandle = createShuffledInstancedMesh(
+    buildTimberBarnGeometry(),
+    timberMat,
+    barnPlacements,
+    rng,
+    'sib-timber-barns',
+    { castShadow: true, receiveShadow: true },
+  );
+  densityHandles.push(cabinHandle, barnHandle);
+  root.add(cabinHandle.mesh, barnHandle.mesh);
 
-  // 7. Dense Continuous Noise-Masked Siberian Taiga Forest (~6,800 trees, 3 draw calls)
+  // 8. Doubled Tree Density: Continuous Multi-Octave Siberian Taiga Forest (~14,200 trees, 3 draw calls)
   const sprucePlacements: InstancePlacement[] = [];
   const snowPinePlacements: InstancePlacement[] = [];
   const larchPlacements: InstancePlacement[] = [];
   const pineTints = [0xffffff, 0xf2f7fc, 0xe8f1f8, 0xf7f2ec, 0xeef4fa];
 
   let pineAttempts = 0;
-  const targetTaigaTrees = 6800;
+  const targetTaigaTrees = 14200;
   while (
     sprucePlacements.length + snowPinePlacements.length + larchPlacements.length < targetTaigaTrees &&
-    pineAttempts < 38000
+    pineAttempts < 96000
   ) {
     pineAttempts++;
-    const z = rng.range(480, -8500);
-    const onEast = rng.chance(0.68);
-    const x = onEast
-      ? eastShoreX(z) + rng.range(24, 1280)
-      : westShoreX(z) - rng.range(24, 1080);
+    const z = rng.range(1050, -9100);
+    const onEast = rng.chance(0.66);
+    const u = rng.next();
+    const offset = 24 + Math.pow(u, 1.2) * (onEast ? 1950 : 1750);
+    const x = onEast ? eastShoreX(z) + offset : westShoreX(z) - offset;
 
-    if (Math.hypot(x - OUTPOST_X, z - OUTPOST_Z) < 125) continue;
+    if (Math.hypot(x - OUTPOST_X, z - OUTPOST_Z) < 128) continue;
 
-    // Keep the 3 sheltered cove villages clear of forest overgrowth
+    // Keep coastal snow-rutted village road clear
+    if (onEast && z < 160 && z > -6560 && Math.abs(x - (eastShoreX(z) + 34 + Math.sin(z * 0.0032) * 10)) < 11) {
+      continue;
+    }
+
+    // Keep all 4 sheltered cove villages clear of forest overgrowth
     let inVillage = false;
     for (let i = 0; i < COVE_VILLAGES.length; i++) {
       const cv = COVE_VILLAGES[i]!;
-      if (Math.hypot((x - cv.centerX) * 0.9, (z - cv.z) * 0.72) < 115) {
+      if (Math.hypot((x - cv.centerX) * 0.78, (z - cv.z) * 0.58) < 138) {
         inVillage = true;
         break;
       }
@@ -635,17 +810,16 @@ export function createSiberianTundraWorld(): BiomeWorld {
     if (inVillage) continue;
 
     const y = sampleTerrainHeight(x, z);
-    if (y < 2.5 || y > 148) continue;
+    if (y < 2.5 || y > 152) continue;
 
-    // Smooth alpine treeline taper above 115 m
-    const treelineFade = 1 - smoothstep(112, 148, y);
+    const treelineFade = 1 - smoothstep(116, 152, y);
     if (rng.next() > treelineFade) continue;
 
-    // Noise-masked taiga density for lush continuous boreal woodland + frozen clearings
+    // Smooth multi-octave forest mask creates lush continuous boreal woodlands + frozen clearings
     const forestMask = sampleForestDensity(x, z, SEED + 701);
-    if (forestMask < 0.1 || rng.next() > 0.2 + forestMask * 0.8) continue;
+    if (forestMask < 0.08 || rng.next() > 0.18 + forestMask * 0.82) continue;
 
-    const s = rng.range(3.6, 8.2) * (0.85 + forestMask * 0.25);
+    const s = rng.range(3.6, 8.2) * (0.85 + forestMask * 0.26);
     const p: InstancePlacement = {
       x,
       y: y - 0.55,
@@ -658,46 +832,71 @@ export function createSiberianTundraWorld(): BiomeWorld {
     };
 
     const pick = rng.next();
-    if (pick < 0.43) sprucePlacements.push(p);
+    if (pick < 0.44) sprucePlacements.push(p);
     else if (pick < 0.78) snowPinePlacements.push(p);
     else larchPlacements.push(p);
   }
 
+  const vegAtlas = createVegetationAtlasTexture('taiga', SEED + 805);
   const taigaMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.9,
+    map: vegAtlas,
+    roughness: 0.89,
     metalness: 0.0,
   });
-  const spruceHandle = createShuffledInstancedMesh(
-    buildSiberianSpruceGeometry(),
-    taigaMat,
-    sprucePlacements,
-    rng,
-    'sib-taiga-spruce',
-    { castShadow: true, receiveShadow: false },
-  );
-  const snowPineHandle = createShuffledInstancedMesh(
-    buildSnowPineGeometry(),
-    taigaMat,
-    snowPinePlacements,
-    rng,
-    'sib-taiga-pine',
-    { castShadow: true, receiveShadow: false },
-  );
-  const larchHandle = createShuffledInstancedMesh(
-    buildFrostLarchGeometry(),
-    taigaMat,
-    larchPlacements,
-    rng,
-    'sib-taiga-larch',
-    { castShadow: false, receiveShadow: false },
-  );
+
+  const spruceGeom = buildConiferTreeGeometry({
+    seed: SEED + 51,
+    barkHex: 0x4f3829,
+    foliageHex: [0x223e3b, 0x2b4c47, 0x365b55],
+    whorls: 7,
+    height: 4.9,
+    baseRadius: 1.15,
+    bareTrunk: 0.14,
+    snowHex: 0xe2edf8,
+    radial: 7,
+  });
+  const snowPineGeom = buildConiferTreeGeometry({
+    seed: SEED + 52,
+    barkHex: 0x523b2c,
+    foliageHex: [0x2b4844, 0x375954, 0x426660],
+    whorls: 6,
+    height: 4.2,
+    baseRadius: 1.08,
+    bareTrunk: 0.18,
+    snowHex: 0xe8f2fc,
+    radial: 7,
+  });
+  const larchGeom = buildConiferTreeGeometry({
+    seed: SEED + 53,
+    barkHex: 0x594232,
+    foliageHex: [0x53665b, 0x7c8a7e, 0x99a395],
+    whorls: 6,
+    height: 4.4,
+    baseRadius: 0.96,
+    bareTrunk: 0.16,
+    snowHex: 0xedf3f9,
+    radial: 6,
+  });
+
+  const spruceHandle = createShuffledInstancedMesh(spruceGeom, taigaMat, sprucePlacements, rng, 'sib-taiga-spruce', {
+    castShadow: true,
+    receiveShadow: false,
+  });
+  const snowPineHandle = createShuffledInstancedMesh(snowPineGeom, taigaMat, snowPinePlacements, rng, 'sib-taiga-pine', {
+    castShadow: true,
+    receiveShadow: false,
+  });
+  const larchHandle = createShuffledInstancedMesh(larchGeom, taigaMat, larchPlacements, rng, 'sib-taiga-larch', {
+    castShadow: false,
+    receiveShadow: false,
+  });
   densityHandles.push(spruceHandle, snowPineHandle, larchHandle);
   root.add(spruceHandle.mesh, snowPineHandle.mesh, larchHandle.mesh);
 
-  // 8. Point B Lakeside Lighthouse & Research Outpost (2 draw calls: structure + glowing lantern)
+  // 9. Point B Lakeside Lighthouse & Research Outpost (2 draw calls: structure + glowing lantern)
   const oy = OUTPOST_PAD_Y;
-  const outpostParts: Array<{ geometry: THREE.BufferGeometry; color: number; matrix: THREE.Matrix4 }> = [
+  const outpostParts: ColoredGeometryPart[] = [
     {
       geometry: new THREE.CylinderGeometry(38, 46, 6, 12),
       color: 0x8e99a4,
@@ -779,7 +978,7 @@ export function createSiberianTundraWorld(): BiomeWorld {
     surface: 'structure',
   });
 
-  // 9. Spawn & Point B Beacon (3 draw calls)
+  // 10. Spawn & Point B Beacon (3 draw calls)
   const spawn: SpawnPoint = { position: { x: 160, y: 74, z: 0 }, yaw: 0 };
   const beacon: BeaconDef = {
     position: { x: OUTPOST_X, y: OUTPOST_PAD_Y + 44, z: OUTPOST_Z },
@@ -791,26 +990,26 @@ export function createSiberianTundraWorld(): BiomeWorld {
   const beaconVisual = createBeaconVisual(beacon, 0xffc870, 0xfff6dc);
   root.add(beaconVisual.group);
 
-  // 10. Surface Skim FX (1 draw call)
+  // 11. Surface Skim FX (1 draw call)
   const skimFx = createSkimFx();
   root.add(skimFx.mesh);
 
-  // 11. WorldQuery
+  // 12. WorldQuery
   const getWaterLevel = (_x: number, _z: number): number => 0;
   const getSurfaceType = (x: number, z: number): SurfaceType => {
-    return sampleTerrainHeight(x, z) <= 0.15 ? 'ice' : 'snow';
+    return sampleTerrainHeight(x, z) <= 0.15 ? 'ice' : 'ground';
   };
   const getZoneInfo = (x: number, z: number): ZoneInfo => {
     const progress = clamp(-z / CORRIDOR_LENGTH, 0, 1);
     const h = sampleTerrainHeight(x, z);
-    const colorHex = sampleColorHex(x, z, h, 0.12);
-    if (progress < 0.3) {
-      return { zoneIndex: 0, zoneName: 'Lakeside Timber Village', progress, terrainColorHex: colorHex };
+    const colorHex = sampleColorHex(x, z, h, 0.15);
+    if (progress < 0.35) {
+      return { zoneIndex: 0, zoneName: 'Frozen Baikal Shore', progress, terrainColorHex: colorHex };
     }
-    if (progress < 0.75) {
-      return { zoneIndex: 1, zoneName: 'Frozen Baikal & Glacial Pass', progress, terrainColorHex: colorHex };
+    if (progress < 0.72) {
+      return { zoneIndex: 1, zoneName: 'Siberian Alpine Pass', progress, terrainColorHex: colorHex };
     }
-    return { zoneIndex: 2, zoneName: 'Northern Lighthouse Bay', progress, terrainColorHex: colorHex };
+    return { zoneIndex: 2, zoneName: 'Northern Taiga Outpost', progress, terrainColorHex: colorHex };
   };
 
   const query = createWorldQuery({
@@ -845,20 +1044,20 @@ export function createSiberianTundraWorld(): BiomeWorld {
         createCloudLayerEntity(
           {
             id: 'sib-clouds',
-            count: 48,
-            minY: 285,
-            maxY: 435,
-            zMin: -9200,
-            zMax: 600,
-            halfX: 1950,
-            colorHex: 0xf7e6dd,
+            count: 58,
+            minY: 295,
+            maxY: 455,
+            zMin: -9800,
+            zMax: 1000,
+            halfX: 3200,
+            colorHex: 0xffe4d9,
             opacity: 0.72,
             driftX: 2.8,
             driftZ: 1.5,
           },
           entRng,
         ),
-        createChimneySmokeEntity('sib-chimney-smoke', chimneys, entRng, 0xeef4fa),
+        createChimneySmokeEntity('sib-chimney-smoke', chimneys, entRng),
       ];
     },
     dispose(): void {

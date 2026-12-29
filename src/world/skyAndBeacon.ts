@@ -66,7 +66,7 @@ const _tmpColorA = new THREE.Color();
 const _tmpColorB = new THREE.Color();
 
 export function createSkyDome(atmosphere: Readonly<AtmosphereConfig>): SkyDomeHandle {
-  const geom = new THREE.SphereGeometry(4600, 32, 20);
+  const geom = new THREE.SphereGeometry(8600, 40, 24);
   const sunDir = new THREE.Vector3(
     atmosphere.sunDirection.x,
     atmosphere.sunDirection.y,

@@ -5,8 +5,10 @@ import {
   createBaikalIceTexture,
   createBuildingAtlasTexture,
   createFacadeTexture,
+  createRoadAtlasTexture,
   createRoofTexture,
   createTerrainDetailTexture,
+  createVegetationAtlasTexture,
   createWaterRippleTexture,
   sampleForestDensity,
   TERRAIN_SEGS_X,
@@ -19,6 +21,18 @@ const ALL_BIOMES: readonly BiomeId[] = [
   'siberian-tundra',
   'northern-levant',
 ];
+
+const ROAD_MESH_NAMES: Readonly<Record<BiomeId, string>> = {
+  'european-city': 'eu-road-network',
+  'siberian-tundra': 'sib-road-network',
+  'northern-levant': 'lev-road-network',
+};
+
+const MIN_TREES_QUALITY: Readonly<Record<BiomeId, number>> = {
+  'european-city': 10000,
+  'northern-levant': 13000,
+  'siberian-tundra': 13500,
+};
 
 function makeFlightState(x: number, y: number, z: number, agl = 12): FlightState {
   return {
@@ -84,7 +98,7 @@ function medianNearestNeighborDistXZ(
   return nnDists[Math.floor(nnDists.length / 2)] ?? Infinity;
 }
 
-describe('world biomes, procedural textures, settlements, forests & budgets (v1.1)', () => {
+describe('world biomes, procedural textures, roads, settlements, forests & budgets (v1.2)', () => {
   it('exposes all three biomes with metadata via worldFactory', () => {
     expect(worldFactory.list.map((b) => b.id)).toEqual(ALL_BIOMES);
     for (const id of ALL_BIOMES) {
@@ -109,8 +123,14 @@ describe('world biomes, procedural textures, settlements, forests & budgets (v1.
     expect(createWaterRippleTexture('river', 11)).toEqual({ map: null, bumpMap: null });
     expect(createWaterRippleTexture('sea', 12)).toEqual({ map: null, bumpMap: null });
     expect(createBaikalIceTexture(13)).toEqual({ map: null, bumpMap: null });
+    expect(createRoadAtlasTexture('european', 14)).toEqual({ map: null, bumpMap: null });
+    expect(createRoadAtlasTexture('levant', 15)).toEqual({ map: null, bumpMap: null });
+    expect(createRoadAtlasTexture('tundra', 16)).toEqual({ map: null, bumpMap: null });
+    expect(createVegetationAtlasTexture('temperate', 17)).toBeNull();
+    expect(createVegetationAtlasTexture('mediterranean', 18)).toBeNull();
+    expect(createVegetationAtlasTexture('taiga', 19)).toBeNull();
 
-    // Shared forest density noise mask stays strictly in [0, 1] and is deterministic
+    // Shared multi-octave forest density noise mask stays strictly in [0, 1] and is deterministic
     const d1 = sampleForestDensity(540, -2100, 104729);
     const d2 = sampleForestDensity(540, -2100, 104729);
     expect(d1).toBe(d2);
@@ -142,6 +162,54 @@ describe('world biomes, procedural textures, settlements, forests & budgets (v1.
         const mat = chunk.material as THREE.MeshStandardMaterial;
         expect(mat.isMeshStandardMaterial).toBe(true);
         expect(mat.flatShading).toBe(false);
+      }
+    } finally {
+      world.dispose();
+    }
+  });
+
+  it.each(ALL_BIOMES)('%s has extended view distance (fogFar >= 5000 m, sky dome >= 8000 m)', (biomeId) => {
+    const world = worldFactory.createWorld(biomeId);
+    try {
+      expect(world.atmosphere.fogNear).toBeGreaterThanOrEqual(1200);
+      expect(world.atmosphere.fogFar).toBeGreaterThanOrEqual(5000);
+      expect(world.atmosphere.fogFar).toBeLessThanOrEqual(9350);
+
+      const skyDome = world.root.getObjectByName('sky-dome') as THREE.Mesh;
+      expect(skyDome).toBeDefined();
+      skyDome.geometry.computeBoundingSphere();
+      expect(skyDome.geometry.boundingSphere!.radius).toBeGreaterThanOrEqual(8000);
+    } finally {
+      world.dispose();
+    }
+  });
+
+  it.each(ALL_BIOMES)('%s renders terrain-conforming road & plaza meshes with polygonOffset anti-Z-fighting', (biomeId) => {
+    const world = worldFactory.createWorld(biomeId);
+    try {
+      const roadMesh = world.root.getObjectByName(ROAD_MESH_NAMES[biomeId]) as THREE.Mesh;
+      expect(roadMesh).toBeDefined();
+      expect(roadMesh.isMesh).toBe(true);
+      expect(roadMesh.receiveShadow).toBe(true);
+
+      const posAttr = roadMesh.geometry.getAttribute('position');
+      const uvAttr = roadMesh.geometry.getAttribute('uv');
+      expect(posAttr.count).toBeGreaterThan(500);
+      expect(uvAttr.count).toBe(posAttr.count);
+
+      const mat = roadMesh.material as THREE.MeshStandardMaterial;
+      expect(mat.polygonOffset).toBe(true);
+      expect(mat.polygonOffsetFactor).toBeLessThanOrEqual(-2);
+      expect(mat.polygonOffsetUnits).toBeLessThanOrEqual(-2);
+
+      // Sample road vertices across the mesh and verify every vertex sits cleanly above terrain
+      const stride = Math.max(1, Math.floor(posAttr.count / 120));
+      for (let i = 0; i < posAttr.count; i += stride) {
+        const vx = posAttr.getX(i);
+        const vy = posAttr.getY(i);
+        const vz = posAttr.getZ(i);
+        const ty = world.query.getTerrainHeight(vx, vz);
+        expect(vy).toBeGreaterThanOrEqual(ty + 0.15);
       }
     } finally {
       world.dispose();
@@ -216,7 +284,7 @@ describe('world biomes, procedural textures, settlements, forests & budgets (v1.
   );
 
   it.each(ALL_BIOMES)(
-    '%s has dense forests (>= 4,500 trees in Quality), scales cleanly in Balanced/Eco, and obeys draw-call ceilings',
+    '%s has doubled dense forests (>= 9,500 trees in Quality), scales cleanly in Balanced/Eco, and obeys draw-call ceilings',
     (biomeId) => {
       const world = worldFactory.createWorld(biomeId);
       const entities = world.createAmbientEntities();
@@ -257,7 +325,8 @@ describe('world biomes, procedural textures, settlements, forests & budgets (v1.
         });
 
         const totalTreesQuality = treeMeshes.reduce((acc, m) => acc + m.count, 0);
-        expect(totalTreesQuality).toBeGreaterThanOrEqual(4500);
+        expect(totalTreesQuality).toBeGreaterThanOrEqual(9500);
+        expect(totalTreesQuality).toBeGreaterThanOrEqual(MIN_TREES_QUALITY[biomeId]);
 
         // Verify Balanced (0.55) and Eco (0.30) density scaling
         const fullCounts = decorativeMeshes.map((m) => m.count);
@@ -307,7 +376,7 @@ describe('world biomes, procedural textures, settlements, forests & budgets (v1.
     },
   );
 
-  it('Northern Levant enforces ZERO beach houses (every single building strictly y >= 8 m) and tight coastal town clustering', () => {
+  it('Northern Levant has denser towns (>= 900 buildings), enforces ZERO beach houses (every building y >= 8 m), and tight coastal clustering', () => {
     const world = worldFactory.createWorld('northern-levant');
     try {
       const terracotta = world.root.getObjectByName('lev-coastal-terracotta') as THREE.InstancedMesh;
@@ -327,8 +396,9 @@ describe('world biomes, procedural textures, settlements, forests & budgets (v1.
       const wadiPts = extractInstancePositions(wadi);
       const allBuildings = [...coastalPts, ...wadiPts];
 
-      expect(coastalPts.length).toBeGreaterThanOrEqual(250);
-      expect(wadiPts.length).toBeGreaterThanOrEqual(40);
+      expect(coastalPts.length).toBeGreaterThanOrEqual(650);
+      expect(wadiPts.length).toBeGreaterThanOrEqual(160);
+      expect(allBuildings.length).toBeGreaterThanOrEqual(900);
 
       // HARD INVARIANT: zero buildings on the beach or below y = 8 m!
       let minTerrainY = Infinity;
@@ -339,19 +409,19 @@ describe('world biomes, procedural textures, settlements, forests & budgets (v1.
       }
       expect(minTerrainY).toBeGreaterThanOrEqual(8.0);
 
-      // Tightly clustered hillside/headland Mediterranean towns (not scattered random houses)
-      const medianNN = medianNearestNeighborDistXZ(coastalPts);
-      expect(medianNN).toBeLessThanOrEqual(24);
+      // Tightly clustered hillside/headland Mediterranean towns
+      const medianNN = medianNearestNeighborDistXZ(coastalPts, 450);
+      expect(medianNN).toBeLessThanOrEqual(22);
     } finally {
       world.dispose();
     }
   });
 
-  it('European Cityscape & Russian Tundra form tightly planned urban blocks and cove timber villages', () => {
+  it('European Cityscape (>= 2,400 buildings) & Russian Tundra (>= 120 cabins/barns) form dense, street-framed settlements', () => {
     const eu = worldFactory.createWorld('european-city');
     const sib = worldFactory.createWorld('siberian-tundra');
     try {
-      // European planned courtyard blocks + stone river quays
+      // European planned dense courtyard blocks + stone river quays + paved street grid
       expect(eu.root.getObjectByName('eu-river-quays')).toBeDefined();
       const euTerr = eu.root.getObjectByName('eu-houses-terracotta') as THREE.InstancedMesh;
       const euSlate = eu.root.getObjectByName('eu-houses-slate') as THREE.InstancedMesh;
@@ -361,15 +431,21 @@ describe('world biomes, procedural textures, settlements, forests & budgets (v1.
         ...extractInstancePositions(euSlate),
         ...extractInstancePositions(euCorner),
       ];
-      expect(euPts.length).toBeGreaterThanOrEqual(900);
-      expect(medianNearestNeighborDistXZ(euPts, 400)).toBeLessThanOrEqual(28);
+      expect(euPts.length).toBeGreaterThanOrEqual(2400);
+      expect(medianNearestNeighborDistXZ(euPts, 450)).toBeLessThanOrEqual(24);
 
-      // Baikal 3 sheltered cove timber villages + docks
+      // Baikal sheltered cove timber villages: cabins + barns/sheds + docks + snow-rutted roads
       expect(sib.root.getObjectByName('sib-cove-docks')).toBeDefined();
       const cabins = sib.root.getObjectByName('sib-timber-cabins') as THREE.InstancedMesh;
-      const cabinPts = extractInstancePositions(cabins);
-      expect(cabinPts.length).toBeGreaterThanOrEqual(30);
-      expect(medianNearestNeighborDistXZ(cabinPts)).toBeLessThanOrEqual(32);
+      const barns = sib.root.getObjectByName('sib-timber-barns') as THREE.InstancedMesh;
+      expect(cabins).toBeDefined();
+      expect(barns).toBeDefined();
+      const villagePts = [
+        ...extractInstancePositions(cabins),
+        ...extractInstancePositions(barns),
+      ];
+      expect(villagePts.length).toBeGreaterThanOrEqual(120);
+      expect(medianNearestNeighborDistXZ(villagePts)).toBeLessThanOrEqual(28);
     } finally {
       eu.dispose();
       sib.dispose();
@@ -425,8 +501,10 @@ describe('world biomes, procedural textures, settlements, forests & budgets (v1.
       );
       world.update(1 / 60, makeFlightState(0, 80, 0, 80), fog);
       const fogStart = fog.color.clone();
+      expect(fog.far).toBeGreaterThanOrEqual(5000);
       world.update(1 / 60, makeFlightState(0, 120, -8400, 48), fog);
       const fogEnd = fog.color.clone();
+      expect(fog.far).toBeGreaterThanOrEqual(5000);
 
       expect(fogStart.b).toBeGreaterThan(fogStart.r);
       expect(fogEnd.r).toBeGreaterThan(fogEnd.b);

@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import type { BeaconDef, CollisionResult, SurfaceType, Vec3, WorldQuery, ZoneInfo } from '../contracts';
 import { clamp, fbm2D01, smoothstep } from './prng';
 
-export const TERRAIN_Z_MAX = 800;
-export const TERRAIN_Z_MIN = -9400;
-export const TERRAIN_HALF_X = 2200;
+// v1.2 extended view distance: terrain reaches ~4.4 km laterally and ~2.4 km beyond Point B so
+// sweeping vistas under the 9.5 km camera far plane never reveal harsh terrain cutoff edges.
+export const TERRAIN_Z_MAX = 1600;
+export const TERRAIN_Z_MIN = -10800;
+export const TERRAIN_HALF_X = 4400;
 export const CORRIDOR_HALF_WIDTH = 1450;
 export const TERRAIN_CHUNK_COUNT = 8;
 export const TERRAIN_SEGS_X = 144;
@@ -44,18 +46,71 @@ export interface TerrainMaterialOptions {
 
 /**
  * Non-uniform X coordinate mapping: ~14 m high resolution along the central flight corridor,
- * widening smoothly to ~62 m on distant mountain flanks.
+ * widening smoothly (quintic falloff) to long low-res distant flanks out to +/-4.4 km.
  */
 export function mapTerrainX(u: number): number {
-  return TERRAIN_HALF_X * (0.45 * u + 0.55 * u * u * u);
+  const u3 = u * u * u;
+  return TERRAIN_HALF_X * (0.225 * u + 0.3 * u3 + 0.475 * u3 * u * u);
 }
 
 /**
- * Shared smooth forest-patch noise mask returning [0, 1].
- * Forms lush continuous woodlands with natural clearings instead of uniform scatter.
+ * Shared smooth multi-octave forest-patch noise mask returning [0, 1].
+ * Broad continental woodland masses (~1.4 km features) modulated by mid-scale groves and
+ * fine edge breakup, carving natural meadows and clearings into deep continuous forests.
  */
 export function sampleForestDensity(x: number, z: number, seed: number): number {
-  return smoothstep(0.35, 0.62, fbm2D01(x * 0.0014, z * 0.0014, seed, 3));
+  const broad = fbm2D01(x * 0.00072, z * 0.00072, seed, 4);
+  const groves = fbm2D01(x * 0.0021, z * 0.0021, seed + 7919, 3);
+  const edge = fbm2D01(x * 0.0075, z * 0.0075, seed + 15887, 2);
+  const n = broad * 0.58 + groves * 0.3 + edge * 0.12;
+  return smoothstep(0.4, 0.6, n);
+}
+
+/**
+ * Samples the exact piecewise-linear surface of the rendered terrain chunk mesh (same grid and
+ * triangulation as buildChunkedTerrain). Used to lay roads and decals so they never sink into
+ * the triangulated terrain between grid vertices.
+ */
+export function createTerrainMeshSampler(
+  getHeight: (x: number, z: number) => number,
+): (x: number, z: number) => number {
+  const vertsX = TERRAIN_SEGS_X + 1;
+  const xs = new Float64Array(vertsX);
+  for (let ix = 0; ix < vertsX; ix++) {
+    xs[ix] = mapTerrainX((ix / TERRAIN_SEGS_X) * 2 - 1);
+  }
+  const totalLen = TERRAIN_Z_MAX - TERRAIN_Z_MIN;
+  const rowStep = totalLen / (TERRAIN_CHUNK_COUNT * TERRAIN_SEGS_Z);
+
+  return (x: number, z: number): number => {
+    if (x <= xs[0]! || x >= xs[vertsX - 1]! || z >= TERRAIN_Z_MAX || z <= TERRAIN_Z_MIN) {
+      return getHeight(x, z);
+    }
+    let lo = 0;
+    let hi = vertsX - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (xs[mid]! <= x) lo = mid;
+      else hi = mid;
+    }
+    const x0 = xs[lo]!;
+    const x1 = xs[lo + 1]!;
+    const fx = (x - x0) / (x1 - x0);
+    const rowF = (TERRAIN_Z_MAX - z) / rowStep;
+    const row = Math.floor(rowF);
+    const fz = rowF - row;
+    const z0 = TERRAIN_Z_MAX - row * rowStep;
+    const z1 = z0 - rowStep;
+    const ha = getHeight(x0, z0);
+    const hb = getHeight(x1, z0);
+    const hc = getHeight(x0, z1);
+    const hd = getHeight(x1, z1);
+    // Triangles (a, b, d) and (a, d, c) exactly as indexed in buildChunkedTerrain
+    if (fx >= fz) {
+      return ha + (hb - ha) * fx + (hd - hb) * fz;
+    }
+    return ha + (hd - hc) * fx + (hc - ha) * fz;
+  };
 }
 
 /**
