@@ -3,6 +3,11 @@ import type { AircraftConfig, AircraftVisual, CameraMode, FlightState, Vec3 } fr
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
+/** External views: 1.0 m near plane keeps 24-bit depth crisp out to the 9500 m far plane. */
+export const CAMERA_NEAR_EXTERNAL = 1.0;
+/** Cockpit view: canopy/dash geometry sits within ~0.3 m of the eye, so pull the near plane in. */
+export const CAMERA_NEAR_COCKPIT = 0.1;
+
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
@@ -78,6 +83,7 @@ export class CameraController {
     camera.position.copy(this.currentPos);
     camera.up.copy(this.currentUp);
     camera.lookAt(this.currentLookAt);
+    this.applyNear(camera, CAMERA_NEAR_EXTERNAL);
     this.applyFov(camera, this.smoothedFov);
   }
 
@@ -90,6 +96,7 @@ export class CameraController {
     );
     camera.up.copy(WORLD_UP);
     camera.lookAt(0, 0.5, 0);
+    this.applyNear(camera, CAMERA_NEAR_EXTERNAL);
     this.applyFov(camera, 48);
   }
 
@@ -112,8 +119,10 @@ export class CameraController {
       camera.position.copy(this.cockpitPos);
       camera.quaternion.copy(this.cockpitQuat);
       camera.up.copy(WORLD_UP).applyQuaternion(this.cockpitQuat);
+      this.applyNear(camera, CAMERA_NEAR_COCKPIT);
       this.applyFov(camera, config.cockpitFov);
     } else {
+      this.applyNear(camera, CAMERA_NEAR_EXTERNAL);
       this.computeDesiredUp(state);
       const upAlpha = 1 - Math.exp(-6.0 * dt);
       this.currentUp.lerp(this.desiredUp, upAlpha);
@@ -166,6 +175,7 @@ export class CameraController {
     camera.position.set(camX, camY, camZ);
     camera.up.copy(WORLD_UP);
     camera.lookAt(state.position.x, state.position.y, state.position.z);
+    this.applyNear(camera, CAMERA_NEAR_EXTERNAL);
     this.applyFov(camera, 56);
   }
 
@@ -283,6 +293,13 @@ export class CameraController {
     camera.position.x += Math.sin(t * 1.13) * amp;
     camera.position.y += Math.cos(t * 1.47) * amp * 0.75;
     camera.position.z += Math.sin(t * 0.89) * amp * 0.5;
+  }
+
+  private applyNear(camera: THREE.PerspectiveCamera, near: number): void {
+    if (Math.abs(camera.near - near) > 1e-4) {
+      camera.near = near;
+      camera.updateProjectionMatrix();
+    }
   }
 
   private applyFov(camera: THREE.PerspectiveCamera, fov: number): void {

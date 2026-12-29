@@ -19,16 +19,42 @@ export interface RendererBackend {
     sunDir: Readonly<Vec3>,
   ): void;
   setHangarMode(active: boolean): void;
+  /**
+   * Optional: upgrade sampler anisotropy on every texture under `root` to the
+   * GPU / power-mode limit (crisp 1024² ground textures at grazing angles).
+   */
+  refineTextures?(root: THREE.Object3D): void;
   resize(): void;
   render(): Readonly<RenderMetrics>;
   dispose(): void;
 }
 
-const FLIGHT_SHADOW_EXTENT = 280;
+/** v1.2 view distance: far plane 9500 m, near 1.0 m (set by CameraController per view). */
+export const CAMERA_FAR = 9500;
+export const CAMERA_NEAR = 1.0;
+/** Fog must fully saturate just before the far plane so nothing pops at the clip edge. */
+const FOG_FAR_MAX = CAMERA_FAR * 0.985;
+
+const FLIGHT_SHADOW_EXTENT = 370;
 const FLIGHT_SHADOW_NEAR = 40;
-const FLIGHT_SHADOW_FAR = 1150;
-const FLIGHT_SHADOW_FORWARD_LEAD = 130;
-const FLIGHT_SHADOW_SUN_DIST = 440;
+const FLIGHT_SHADOW_FAR = 1500;
+const FLIGHT_SHADOW_FORWARD_LEAD = 190;
+const FLIGHT_SHADOW_SUN_DIST = 600;
+const FLIGHT_SHADOW_BIAS = -0.0004;
+const FLIGHT_SHADOW_NORMAL_BIAS = 0.09;
+
+const TONE_MAPPING_EXPOSURE = 1.0;
+
+/** Texture slots on MeshStandard/Phong/Lambert materials that benefit from anisotropic filtering. */
+const ANISO_TEXTURE_SLOTS = [
+  'map',
+  'bumpMap',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'aoMap',
+  'emissiveMap',
+] as const;
 
 const HANGAR_SHADOW_EXTENT = 14;
 const HANGAR_SHADOW_NEAR = 2;
@@ -63,7 +89,9 @@ export class RendererHost implements RendererBackend {
   private currentDpr = 1;
   private shadowsEnabled = false;
   private shadowMapSize = 2048;
+  private powerMode: PowerMode = 'quality';
   private inHangarMode = true;
+  private readonly refinedRoots = new Set<THREE.Object3D>();
   private readonly hangarGeometries: THREE.BufferGeometry[] = [];
   private readonly hangarMaterials: THREE.Material[] = [];
 
@@ -83,7 +111,7 @@ export class RendererHost implements RendererBackend {
     this.renderer.shadowMap.enabled = false;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = TONE_MAPPING_EXPOSURE;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     const attrs = this.renderer.getContext().getContextAttributes();
@@ -98,14 +126,20 @@ export class RendererHost implements RendererBackend {
 
     const width = canvas.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1280);
     const height = canvas.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 720);
-    this.camera = new THREE.PerspectiveCamera(58, Math.max(1, width) / Math.max(1, height), 0.25, 13000);
+    this.camera = new THREE.PerspectiveCamera(
+      58,
+      Math.max(1, width) / Math.max(1, height),
+      CAMERA_NEAR,
+      CAMERA_FAR,
+    );
+    this.powerMode = initialMode;
 
     this.sunLight = new THREE.DirectionalLight(0xffe4c4, 1.6);
     this.sunLight.position.set(18, 24, 16);
     this.sunLight.castShadow = false;
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.08;
+    this.sunLight.shadow.bias = FLIGHT_SHADOW_BIAS;
+    this.sunLight.shadow.normalBias = FLIGHT_SHADOW_NORMAL_BIAS;
     this.configureShadowFrustum(FLIGHT_SHADOW_EXTENT, FLIGHT_SHADOW_NEAR, FLIGHT_SHADOW_FAR);
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
@@ -173,6 +207,12 @@ export class RendererHost implements RendererBackend {
   public applyPowerProfile(profile: PowerProfile): void {
     this.maxDpr = profile.maxDpr;
     this.shadowsEnabled = profile.shadowsEnabled;
+    if (this.powerMode !== profile.mode) {
+      this.powerMode = profile.mode;
+      for (const root of this.refinedRoots) {
+        this.applyAnisotropy(root);
+      }
+    }
 
     if (profile.shadowsEnabled && profile.shadowMapSize > 0) {
       if (this.shadowMapSize !== profile.shadowMapSize) {
@@ -206,8 +246,10 @@ export class RendererHost implements RendererBackend {
     this.scene.background = this.bgColor;
 
     this.flightFog.color.setHex(atmosphere.fogColorHex);
-    this.flightFog.near = atmosphere.fogNear;
-    this.flightFog.far = atmosphere.fogFar;
+    // Honour the biome's extended fog; only guard against fogFar exceeding the far plane.
+    const fogFar = Math.min(Math.max(1, atmosphere.fogFar), FOG_FAR_MAX);
+    this.flightFog.near = Math.min(Math.max(0, atmosphere.fogNear), fogFar * 0.95);
+    this.flightFog.far = fogFar;
     this.scene.fog = this.flightFog;
 
     this.scratchSunDir
@@ -232,7 +274,7 @@ export class RendererHost implements RendererBackend {
 
   /**
    * Centers the directional shadow frustum ahead of the aircraft and snaps the
-   * target to the light-space texel grid (560 / 2048 = 0.273 m) to eliminate shimmer.
+   * target to the light-space texel grid (740 / 2048 = 0.361 m) to eliminate shimmer.
    * Zero per-frame heap allocations.
    */
   public updateShadowAnchor(
@@ -299,6 +341,44 @@ export class RendererHost implements RendererBackend {
     }
   }
 
+  /** GPU-reported max sampler anisotropy (1 when unsupported). */
+  public getMaxAnisotropy(): number {
+    return Math.max(1, this.renderer.capabilities.getMaxAnisotropy());
+  }
+
+  private targetAnisotropy(): number {
+    const cap = this.powerMode === 'quality' ? 16 : this.powerMode === 'balanced' ? 8 : 4;
+    return Math.min(cap, this.getMaxAnisotropy());
+  }
+
+  public refineTextures(root: THREE.Object3D): void {
+    // Drop roots that were removed from the scene so they can be GC'd.
+    for (const r of this.refinedRoots) {
+      if (!r.parent) this.refinedRoots.delete(r);
+    }
+    this.refinedRoots.add(root);
+    this.applyAnisotropy(root);
+  }
+
+  private applyAnisotropy(root: THREE.Object3D): void {
+    const aniso = this.targetAnisotropy();
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.material) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        const slots = mat as unknown as Record<string, THREE.Texture | null | undefined>;
+        for (const slot of ANISO_TEXTURE_SLOTS) {
+          const tex = slots[slot];
+          if (tex && tex.isTexture && tex.anisotropy !== aniso) {
+            tex.anisotropy = aniso;
+            tex.needsUpdate = true;
+          }
+        }
+      }
+    });
+  }
+
   public resize(): void {
     const rawDpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
     this.currentDpr = Math.min(rawDpr, this.maxDpr);
@@ -337,6 +417,7 @@ export class RendererHost implements RendererBackend {
     }
     this.hangarGeometries.length = 0;
     this.hangarMaterials.length = 0;
+    this.refinedRoots.clear();
     if (this.sunLight.shadow.map) {
       this.sunLight.shadow.map.dispose();
       this.sunLight.shadow.map = null;

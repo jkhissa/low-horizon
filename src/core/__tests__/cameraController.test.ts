@@ -1,7 +1,11 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import type { AircraftConfig, AircraftVisual, FlightState } from '../../contracts';
-import { CameraController } from '../CameraController';
+import {
+  CAMERA_NEAR_COCKPIT,
+  CAMERA_NEAR_EXTERNAL,
+  CameraController,
+} from '../CameraController';
 
 function makeConfig(): AircraftConfig {
   return {
@@ -169,5 +173,22 @@ describe('CameraController (C^infinity roll-safe chase & quaternion cockpit)', (
     expect(camera.quaternion.angleTo(invertedQ)).toBeLessThan(1e-4);
     expect(camera.up.y).toBeCloseTo(-1, 4);
     expect(camera.fov).toBeCloseTo(config.cockpitFov, 2);
+  });
+
+  it('uses a 1.0 m near plane for external views and a tight near plane in cockpit (9500 m far)', () => {
+    const ctrl = new CameraController();
+    const camera = new THREE.PerspectiveCamera(60, 16 / 9, CAMERA_NEAR_EXTERNAL, 9500);
+    const config = makeConfig();
+    const visual = makeVisual();
+    const state = makeStateFromQuat(new THREE.Quaternion(), { x: 0, y: 200, z: 0 });
+
+    ctrl.updateFlight(camera, 'cockpit', state, config, visual, 0, 1 / 60);
+    expect(camera.near).toBeCloseTo(CAMERA_NEAR_COCKPIT, 5);
+    expect(camera.near).toBeLessThan(0.3);
+
+    ctrl.updateFlight(camera, 'chase', state, config, visual, 0, 1 / 60);
+    expect(camera.near).toBeCloseTo(1.0, 5);
+    expect(camera.far).toBe(9500);
+    expect(camera.projectionMatrix.elements.every(Number.isFinite)).toBe(true);
   });
 });
