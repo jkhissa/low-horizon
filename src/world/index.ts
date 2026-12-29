@@ -43,6 +43,7 @@ export {
   TERRAIN_SEGS_X,
   TERRAIN_SEGS_Z,
   sampleForestDensity,
+  createTerrainMeshSampler,
 } from './terrain';
 export {
   createTerrainDetailTexture,
@@ -51,4 +52,13 @@ export {
   createBuildingAtlasTexture,
   createWaterRippleTexture,
   createBaikalIceTexture,
+  createRoadAtlasTexture,
+  createVegetationAtlasTexture,
 } from './proceduralTextures';
+export { buildRoadNetworkMesh, smoothPath, totalRoadLength, ROAD_HEIGHT_OFFSET_M } from './roads';
+export {
+  buildBroadleafTreeGeometry,
+  buildConiferTreeGeometry,
+  buildUmbrellaTreeGeometry,
+  buildShrubGeometry,
+} from './vegetation';

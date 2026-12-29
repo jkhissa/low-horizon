@@ -16,14 +16,44 @@ interface CanvasContext {
   ctx: CanvasRenderingContext2D;
 }
 
-function createCanvas(width: number, height: number): CanvasContext | null {
+/**
+ * Creates a canvas whose backing store is `scale`x the logical paint size (v1.2: 1024x1024
+ * high-resolution textures painted in 512 logical units), so every stroke is rendered crisply
+ * at double resolution while fine-grain passes add true per-pixel micro detail.
+ */
+function createCanvas(width: number, height: number, scale = 1): CanvasContext | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
+  if (scale !== 1) ctx.scale(scale, scale);
   return { canvas, ctx };
+}
+
+/** High-resolution texture scale factor (512 logical -> 1024 px). */
+const HI_RES = 2;
+
+/** Multi-scale per-pixel speckle grain (painted in logical units on a scaled context). */
+function paintFineGrain(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number,
+  rng: SeededRNG,
+  count: number,
+  light: string,
+  dark: string,
+  minSize = 0.5,
+  maxSize = 1.4,
+): void {
+  for (let i = 0; i < count; i++) {
+    const r = rng.range(minSize, maxSize);
+    ctx.fillStyle = rng.chance(0.5) ? light : dark;
+    ctx.fillRect(x0 + rng.range(0, w), y0 + rng.range(0, h), r, r);
+  }
 }
 
 function finalizeTexture(
@@ -39,7 +69,7 @@ function finalizeTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(options.repeatX ?? 1, options.repeatY ?? 1);
-  tex.anisotropy = options.anisotropy ?? 4;
+  tex.anisotropy = options.anisotropy ?? 8;
   if (options.srgb) {
     tex.colorSpace = THREE.SRGBColorSpace;
   }
@@ -84,8 +114,8 @@ export function createTerrainDetailTexture(
   seed: number,
 ): TexturePair {
   const size = 512;
-  const albedo = createCanvas(size, size);
-  const bump = createCanvas(size, size);
+  const albedo = createCanvas(size, size, HI_RES);
+  const bump = createCanvas(size, size, HI_RES);
   if (!albedo || !bump) {
     return { map: null, bumpMap: null };
   }
@@ -205,9 +235,29 @@ export function createTerrainDetailTexture(
     }
   }
 
+  // v1.2 multi-scale micro detail: mid-scale soil/rock clumps + per-pixel grain on albedo & bump
+  const clumpLight =
+    style === 'tundra' ? 'rgba(255, 255, 255, 0.16)' : style === 'levant' ? 'rgba(255, 246, 226, 0.14)' : 'rgba(250, 252, 238, 0.12)';
+  const clumpDark =
+    style === 'tundra' ? 'rgba(160, 182, 204, 0.12)' : style === 'levant' ? 'rgba(150, 124, 92, 0.13)' : 'rgba(112, 122, 88, 0.13)';
+  for (let i = 0; i < 520; i++) {
+    const cx = rng.range(0, size);
+    const cy = rng.range(0, size);
+    const rx = rng.range(2.5, 9);
+    const ry = rx * rng.range(0.45, 1.0);
+    const rot = rng.range(0, Math.PI);
+    const lightClump = rng.chance(0.5);
+    ctx.fillStyle = lightClump ? clumpLight : clumpDark;
+    fillWrappedEllipse(ctx, size, cx, cy, rx, ry, rot);
+    bctx.fillStyle = lightClump ? 'rgba(220, 220, 220, 0.16)' : 'rgba(50, 50, 50, 0.16)';
+    fillWrappedEllipse(bctx, size, cx, cy, rx, ry, rot);
+  }
+  paintFineGrain(ctx, 0, 0, size, size, rng, 14000, 'rgba(255, 255, 255, 0.1)', 'rgba(60, 60, 50, 0.08)');
+  paintFineGrain(bctx, 0, 0, size, size, rng, 14000, 'rgba(235, 235, 235, 0.18)', 'rgba(35, 35, 35, 0.18)');
+
   return {
-    map: finalizeTexture(albedo.canvas, { srgb: true, repeatX: 1, repeatY: 1, anisotropy: 4 }),
-    bumpMap: finalizeTexture(bump.canvas, { srgb: false, repeatX: 1, repeatY: 1, anisotropy: 4 }),
+    map: finalizeTexture(albedo.canvas, { srgb: true, repeatX: 1, repeatY: 1, anisotropy: 8 }),
+    bumpMap: finalizeTexture(bump.canvas, { srgb: false, repeatX: 1, repeatY: 1, anisotropy: 8 }),
   };
 }
 
@@ -457,6 +507,18 @@ function paintFacadeRect(
     }
   }
 
+  // v1.2 crisp plaster / masonry micro-grain & weathering streaks
+  paintFineGrain(ctx, x0, y0, w, h, rng, Math.round((w * h) / 22), 'rgba(255, 252, 244, 0.1)', 'rgba(90, 70, 50, 0.09)');
+  for (let i = 0; i < Math.round(w / 18); i++) {
+    const sx = x0 + rng.range(0, w);
+    const sy = y0 + rng.range(0, h * 0.4);
+    const g = ctx.createLinearGradient(sx, sy, sx, sy + h * 0.5);
+    g.addColorStop(0, 'rgba(80, 66, 52, 0.08)');
+    g.addColorStop(1, 'rgba(80, 66, 52, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(sx, sy, rng.range(1.5, 4), h * 0.5);
+  }
+
   ctx.restore();
 }
 
@@ -550,6 +612,15 @@ function paintRoofRect(
     }
   }
 
+  // v1.2 weathered tile micro-grain, lichen & moss flecks
+  paintFineGrain(ctx, x0, y0, w, h, rng, Math.round((w * h) / 18), 'rgba(255, 245, 230, 0.12)', 'rgba(40, 30, 24, 0.14)');
+  for (let i = 0; i < Math.round((w * h) / 2600); i++) {
+    ctx.fillStyle = rng.chance(0.5) ? 'rgba(120, 128, 82, 0.16)' : 'rgba(210, 196, 150, 0.14)';
+    ctx.beginPath();
+    ctx.ellipse(x0 + rng.range(0, w), y0 + rng.range(0, h), rng.range(2, 7), rng.range(1, 4), rng.range(0, 3), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   ctx.restore();
 }
 
@@ -558,10 +629,10 @@ export function createFacadeTexture(
   style: FacadeStyle,
   seed: number,
 ): THREE.CanvasTexture | null {
-  const c = createCanvas(512, 512);
+  const c = createCanvas(512, 512, HI_RES);
   if (!c) return null;
   paintFacadeRect(c.ctx, 0, 0, 512, 512, style, new SeededRNG(seed));
-  return finalizeTexture(c.canvas, { srgb: true, repeatX: 1, repeatY: 1, anisotropy: 4 });
+  return finalizeTexture(c.canvas, { srgb: true, repeatX: 1, repeatY: 1, anisotropy: 8 });
 }
 
 /** Standalone 256x256 roof tile texture (Terracotta / Slate / Snow-Timber). */
@@ -569,10 +640,10 @@ export function createRoofTexture(
   style: RoofStyle,
   seed: number,
 ): THREE.CanvasTexture | null {
-  const c = createCanvas(256, 256);
+  const c = createCanvas(256, 256, HI_RES * 2);
   if (!c) return null;
   paintRoofRect(c.ctx, 0, 0, 256, 256, style, new SeededRNG(seed));
-  return finalizeTexture(c.canvas, { srgb: true, repeatX: 1, repeatY: 1, anisotropy: 4 });
+  return finalizeTexture(c.canvas, { srgb: true, repeatX: 1, repeatY: 1, anisotropy: 8 });
 }
 
 /**
@@ -589,14 +660,14 @@ export function createBuildingAtlasTexture(
   roofStyle: RoofStyle,
   seed: number,
 ): THREE.CanvasTexture | null {
-  const c = createCanvas(512, 512);
+  const c = createCanvas(512, 512, HI_RES);
   if (!c) return null;
   const rng = new SeededRNG(seed);
   // Top half (canvas y 0..226 => UV v 0.56..1.0): roof
   paintRoofRect(c.ctx, 0, 0, 512, 226, roofStyle, rng);
   // Bottom half (canvas y 226..512 => UV v 0.0..0.56): facade
   paintFacadeRect(c.ctx, 0, 226, 512, 286, facadeStyle, rng);
-  return finalizeTexture(c.canvas, { srgb: true, repeatX: 1, repeatY: 1, anisotropy: 4 });
+  return finalizeTexture(c.canvas, { srgb: true, repeatX: 1, repeatY: 1, anisotropy: 8 });
 }
 
 /**
@@ -609,8 +680,8 @@ export function createWaterRippleTexture(
   repeatY = 48,
 ): TexturePair {
   const size = 512;
-  const albedo = createCanvas(size, size);
-  const bump = createCanvas(size, size);
+  const albedo = createCanvas(size, size, HI_RES);
+  const bump = createCanvas(size, size, HI_RES);
   if (!albedo || !bump) {
     return { map: null, bumpMap: null };
   }
@@ -672,8 +743,8 @@ export function createWaterRippleTexture(
   }
 
   return {
-    map: finalizeTexture(albedo.canvas, { srgb: true, repeatX, repeatY, anisotropy: 4 }),
-    bumpMap: finalizeTexture(bump.canvas, { srgb: false, repeatX, repeatY, anisotropy: 4 }),
+    map: finalizeTexture(albedo.canvas, { srgb: true, repeatX, repeatY, anisotropy: 8 }),
+    bumpMap: finalizeTexture(bump.canvas, { srgb: false, repeatX, repeatY, anisotropy: 8 }),
   };
 }
 
@@ -682,8 +753,8 @@ export function createWaterRippleTexture(
  */
 export function createBaikalIceTexture(seed: number): TexturePair {
   const size = 512;
-  const albedo = createCanvas(size, size);
-  const bump = createCanvas(size, size);
+  const albedo = createCanvas(size, size, HI_RES);
+  const bump = createCanvas(size, size, HI_RES);
   if (!albedo || !bump) {
     return { map: null, bumpMap: null };
   }
@@ -760,7 +831,491 @@ export function createBaikalIceTexture(seed: number): TexturePair {
   }
 
   return {
-    map: finalizeTexture(albedo.canvas, { srgb: true, repeatX: 16, repeatY: 36, anisotropy: 4 }),
-    bumpMap: finalizeTexture(bump.canvas, { srgb: false, repeatX: 16, repeatY: 36, anisotropy: 4 }),
+    map: finalizeTexture(albedo.canvas, { srgb: true, repeatX: 16, repeatY: 36, anisotropy: 8 }),
+    bumpMap: finalizeTexture(bump.canvas, { srgb: false, repeatX: 16, repeatY: 36, anisotropy: 8 }),
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// v1.2 Road surface atlas: 4 vertical strips (u) each tiling seamlessly along v (road length).
+// ---------------------------------------------------------------------------------------------
+
+export type RoadAtlasStyle = 'european' | 'levant' | 'tundra';
+
+/** Inner UV u-range of road atlas strip `index` (0..3), inset to avoid mip bleeding. */
+export function roadStripU(index: number): { u0: number; u1: number } {
+  const i = Math.max(0, Math.min(3, Math.floor(index)));
+  return { u0: i * 0.25 + 0.012, u1: (i + 1) * 0.25 - 0.012 };
+}
+
+/** European: 0 asphalt avenue, 1 cobblestone street, 2 stone sidewalk/promenade, 3 plaza flagstones. */
+export const ROAD_STRIP_EU = { asphalt: 0, cobble: 1, sidewalk: 2, plaza: 3 } as const;
+/** Levant: 0 limestone-paved lane, 1 compacted dirt road, 2 harbor flagstones, 3 gravel track. */
+export const ROAD_STRIP_LEV = { stone: 0, dirt: 1, harbor: 2, gravel: 3 } as const;
+/** Tundra: 0 snow-rutted dirt road, 1 packed frozen dirt, 2 timber plank boardwalk, 3 snowy forest path. */
+export const ROAD_STRIP_SIB = { snowRut: 0, dirt: 1, planks: 2, snowPath: 3 } as const;
+
+type StripPainter = (
+  ctx: CanvasRenderingContext2D,
+  bctx: CanvasRenderingContext2D,
+  x0: number,
+  w: number,
+  h: number,
+  rng: SeededRNG,
+) => void;
+
+/** Fills a vertically wrapped rect (tiles seamlessly along v). */
+function wrapRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, H: number): void {
+  ctx.fillRect(x, y, w, h);
+  if (y + h > H) ctx.fillRect(x, y - H, w, h);
+  if (y < 0) ctx.fillRect(x, y + H, w, h);
+}
+
+function wrapEllipse(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  rot: number,
+  H: number,
+): void {
+  for (const oy of [-H, 0, H]) {
+    const py = cy + oy;
+    if (py + Math.max(rx, ry) < 0 || py - Math.max(rx, ry) > H) continue;
+    ctx.beginPath();
+    ctx.ellipse(cx, py, rx, ry, rot, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function paintSetts(
+  ctx: CanvasRenderingContext2D,
+  bctx: CanvasRenderingContext2D,
+  x0: number,
+  w: number,
+  h: number,
+  rng: SeededRNG,
+  stoneW: number,
+  stoneH: number,
+  base: [number, number, number],
+  jitter: number,
+  mortar: string,
+): void {
+  ctx.fillStyle = mortar;
+  ctx.fillRect(x0, 0, w, h);
+  bctx.fillStyle = '#3a3a3a';
+  bctx.fillRect(x0, 0, w, h);
+  const rows = Math.round(h / stoneH);
+  const sh = h / rows;
+  for (let r = 0; r < rows; r++) {
+    const shift = (r % 2) * stoneW * 0.5;
+    for (let xx = x0 - stoneW + shift; xx < x0 + w; xx += stoneW) {
+      const sw = stoneW * rng.range(0.82, 1.0);
+      const t = rng.range(-jitter, jitter);
+      ctx.fillStyle = `rgb(${clamp(Math.round(base[0] + t), 0, 255)}, ${clamp(Math.round(base[1] + t), 0, 255)}, ${clamp(
+        Math.round(base[2] + t * 0.9),
+        0,
+        255,
+      )})`;
+      const px = xx + 0.8;
+      const py = r * sh + 0.8;
+      ctx.beginPath();
+      ctx.roundRect(px, py, sw - 1.6, sh - 1.6, Math.min(sw, sh) * 0.28);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.fillRect(px + 1, py + 1, sw - 3.6, (sh - 1.6) * 0.3);
+      const g = Math.round(150 + rng.range(-30, 40));
+      bctx.fillStyle = `rgb(${g}, ${g}, ${g})`;
+      bctx.beginPath();
+      bctx.roundRect(px, py, sw - 1.6, sh - 1.6, Math.min(sw, sh) * 0.28);
+      bctx.fill();
+    }
+  }
+}
+
+function paintAsphalt(ctx: CanvasRenderingContext2D, bctx: CanvasRenderingContext2D, x0: number, w: number, h: number, rng: SeededRNG): void {
+  ctx.fillStyle = '#5d5a57';
+  ctx.fillRect(x0, 0, w, h);
+  bctx.fillStyle = '#7a7a7a';
+  bctx.fillRect(x0, 0, w, h);
+  // Patch repairs & oil-darkened wheel lanes
+  for (let i = 0; i < 26; i++) {
+    ctx.fillStyle = rng.chance(0.5) ? 'rgba(82, 80, 78, 0.35)' : 'rgba(120, 116, 110, 0.22)';
+    wrapRect(ctx, x0 + rng.range(0.12, 0.7) * w, rng.range(0, h), rng.range(10, 40), rng.range(20, 70), h);
+  }
+  ctx.fillStyle = 'rgba(40, 38, 36, 0.18)';
+  ctx.fillRect(x0 + w * 0.22, 0, w * 0.1, h);
+  ctx.fillRect(x0 + w * 0.68, 0, w * 0.1, h);
+  paintFineGrain(ctx, x0, 0, w, h, rng, 9000, 'rgba(200, 196, 188, 0.28)', 'rgba(25, 24, 22, 0.3)', 0.5, 1.2);
+  paintFineGrain(bctx, x0, 0, w, h, rng, 9000, 'rgba(230, 230, 230, 0.35)', 'rgba(20, 20, 20, 0.35)', 0.5, 1.2);
+  // Granite curbs + gutters
+  for (const cx of [x0, x0 + w - w * 0.075]) {
+    ctx.fillStyle = '#b9b2a6';
+    ctx.fillRect(cx, 0, w * 0.075, h);
+    bctx.fillStyle = '#d8d8d8';
+    bctx.fillRect(cx, 0, w * 0.075, h);
+    for (let y = 0; y < h; y += 32) {
+      ctx.fillStyle = 'rgba(70, 64, 58, 0.5)';
+      ctx.fillRect(cx, y, w * 0.075, 1);
+    }
+  }
+  ctx.fillStyle = 'rgba(50, 46, 42, 0.4)';
+  ctx.fillRect(x0 + w * 0.075, 0, 3, h);
+  ctx.fillRect(x0 + w * 0.925 - 3, 0, 3, h);
+  // Worn cream dashed center line
+  for (let y = 0; y < h; y += 64) {
+    ctx.fillStyle = 'rgba(236, 226, 196, 0.78)';
+    ctx.fillRect(x0 + w * 0.5 - 2, y + 8, 4, 34);
+    bctx.fillStyle = '#9a9a9a';
+    bctx.fillRect(x0 + w * 0.5 - 2, y + 8, 4, 34);
+  }
+}
+
+function paintFlagstones(
+  ctx: CanvasRenderingContext2D,
+  bctx: CanvasRenderingContext2D,
+  x0: number,
+  w: number,
+  h: number,
+  rng: SeededRNG,
+  base: [number, number, number],
+  cols: number,
+): void {
+  ctx.fillStyle = 'rgb(120, 110, 96)';
+  ctx.fillRect(x0, 0, w, h);
+  bctx.fillStyle = '#404040';
+  bctx.fillRect(x0, 0, w, h);
+  const cw = w / cols;
+  let y = 0;
+  while (y < h) {
+    const rh = Math.min(h - y, rng.range(cw * 0.6, cw * 1.3));
+    const shift = rng.range(0, cw);
+    for (let xx = x0 - cw + shift; xx < x0 + w; xx += cw) {
+      const t = rng.range(-14, 14);
+      ctx.fillStyle = `rgb(${clamp(Math.round(base[0] + t), 0, 255)}, ${clamp(Math.round(base[1] + t), 0, 255)}, ${clamp(
+        Math.round(base[2] + t),
+        0,
+        255,
+      )})`;
+      ctx.fillRect(xx + 1, y + 1, cw - 2, rh - 2);
+      const g = Math.round(160 + rng.range(-25, 30));
+      bctx.fillStyle = `rgb(${g}, ${g}, ${g})`;
+      bctx.fillRect(xx + 1, y + 1, cw - 2, rh - 2);
+    }
+    y += rh;
+  }
+  paintFineGrain(ctx, x0, 0, w, h, rng, 6000, 'rgba(255, 250, 240, 0.16)', 'rgba(60, 52, 44, 0.16)');
+  paintFineGrain(bctx, x0, 0, w, h, rng, 5000, 'rgba(230, 230, 230, 0.25)', 'rgba(30, 30, 30, 0.25)');
+}
+
+function paintDirtRoad(
+  ctx: CanvasRenderingContext2D,
+  bctx: CanvasRenderingContext2D,
+  x0: number,
+  w: number,
+  h: number,
+  rng: SeededRNG,
+  base: string,
+  rut: string,
+  edge: string,
+  snowy: boolean,
+): void {
+  ctx.fillStyle = base;
+  ctx.fillRect(x0, 0, w, h);
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(x0, 0, w, h);
+  // Soft grassy / snowy verges fading into the compacted surface
+  const g1 = ctx.createLinearGradient(x0, 0, x0 + w, 0);
+  g1.addColorStop(0, edge);
+  g1.addColorStop(0.16, 'rgba(0, 0, 0, 0)');
+  g1.addColorStop(0.84, 'rgba(0, 0, 0, 0)');
+  g1.addColorStop(1, edge);
+  ctx.fillStyle = g1;
+  ctx.fillRect(x0, 0, w, h);
+  // Mottled compacted soil
+  for (let i = 0; i < 160; i++) {
+    ctx.fillStyle = rng.chance(0.5) ? 'rgba(255, 245, 225, 0.1)' : 'rgba(60, 44, 30, 0.12)';
+    wrapEllipse(ctx, x0 + rng.range(0.1, 0.9) * w, rng.range(0, h), rng.range(4, 16), rng.range(6, 26), rng.range(-0.3, 0.3), h);
+  }
+  // Twin wheel ruts with tread striations
+  for (const rx of [0.3, 0.7]) {
+    const cx = x0 + w * rx;
+    ctx.fillStyle = rut;
+    ctx.fillRect(cx - w * 0.06, 0, w * 0.12, h);
+    bctx.fillStyle = '#3c3c3c';
+    bctx.fillRect(cx - w * 0.06, 0, w * 0.12, h);
+    bctx.fillStyle = '#a8a8a8';
+    bctx.fillRect(cx - w * 0.075, 0, w * 0.018, h);
+    bctx.fillRect(cx + w * 0.057, 0, w * 0.018, h);
+    for (let y = 0; y < h; y += 6) {
+      ctx.fillStyle = snowy ? 'rgba(255, 255, 255, 0.22)' : 'rgba(30, 20, 12, 0.16)';
+      ctx.fillRect(cx - w * 0.05, y, w * 0.1, 1.2);
+    }
+  }
+  // Central hump with sparse grass / snow tufts
+  for (let i = 0; i < 220; i++) {
+    const cx = x0 + w * (rng.chance(0.6) ? rng.range(0.44, 0.56) : rng.chance(0.5) ? rng.range(0.02, 0.16) : rng.range(0.84, 0.98));
+    ctx.fillStyle = snowy ? 'rgba(248, 252, 255, 0.55)' : 'rgba(118, 128, 70, 0.45)';
+    wrapEllipse(ctx, cx, rng.range(0, h), rng.range(1, 3.5), rng.range(1.5, 5), rng.range(0, 3), h);
+  }
+  // Pebbles & puddle shine
+  for (let i = 0; i < 420; i++) {
+    const r = rng.range(0.6, 2.2);
+    const x = x0 + rng.range(0.05, 0.95) * w;
+    const y = rng.range(0, h);
+    ctx.fillStyle = rng.chance(0.5) ? 'rgba(200, 186, 160, 0.55)' : 'rgba(70, 58, 46, 0.5)';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    bctx.fillStyle = 'rgba(210, 210, 210, 0.6)';
+    bctx.beginPath();
+    bctx.arc(x, y, r, 0, Math.PI * 2);
+    bctx.fill();
+  }
+  if (snowy) {
+    for (let i = 0; i < 60; i++) {
+      ctx.fillStyle = 'rgba(250, 253, 255, 0.5)';
+      wrapEllipse(ctx, x0 + rng.range(0, w), rng.range(0, h), rng.range(6, 22), rng.range(10, 40), rng.range(-0.2, 0.2), h);
+    }
+  }
+  paintFineGrain(ctx, x0, 0, w, h, rng, 7000, 'rgba(255, 248, 232, 0.14)', 'rgba(40, 28, 18, 0.16)');
+  paintFineGrain(bctx, x0, 0, w, h, rng, 7000, 'rgba(230, 230, 230, 0.25)', 'rgba(30, 30, 30, 0.25)');
+}
+
+function paintPlanks(ctx: CanvasRenderingContext2D, bctx: CanvasRenderingContext2D, x0: number, w: number, h: number, rng: SeededRNG): void {
+  const plankH = 16;
+  for (let y = 0; y < h; y += plankH) {
+    const t = rng.range(-18, 18);
+    ctx.fillStyle = `rgb(${Math.round(128 + t)}, ${Math.round(98 + t * 0.8)}, ${Math.round(70 + t * 0.6)})`;
+    ctx.fillRect(x0, y, w, plankH);
+    for (let k = 0; k < 6; k++) {
+      ctx.strokeStyle = 'rgba(60, 40, 24, 0.25)';
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      const yy = y + rng.range(2, plankH - 2);
+      ctx.moveTo(x0, yy);
+      ctx.bezierCurveTo(x0 + w * 0.3, yy + rng.range(-2, 2), x0 + w * 0.6, yy + rng.range(-2, 2), x0 + w, yy);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(30, 20, 12, 0.7)';
+    ctx.fillRect(x0, y + plankH - 1.5, w, 1.5);
+    bctx.fillStyle = `rgb(${Math.round(170 + t)}, ${Math.round(170 + t)}, ${Math.round(170 + t)})`;
+    bctx.fillRect(x0, y, w, plankH - 1.5);
+    bctx.fillStyle = '#202020';
+    bctx.fillRect(x0, y + plankH - 1.5, w, 1.5);
+    // Nails
+    ctx.fillStyle = 'rgba(40, 40, 44, 0.8)';
+    ctx.fillRect(x0 + w * 0.12, y + 6, 1.4, 1.4);
+    ctx.fillRect(x0 + w * 0.88, y + 6, 1.4, 1.4);
+  }
+  // Snow dusting at the edges
+  for (let i = 0; i < 80; i++) {
+    ctx.fillStyle = 'rgba(245, 250, 255, 0.45)';
+    wrapEllipse(ctx, x0 + (rng.chance(0.5) ? rng.range(0, 0.15) : rng.range(0.85, 1)) * w, rng.range(0, h), rng.range(3, 9), rng.range(4, 14), 0, h);
+  }
+  paintFineGrain(ctx, x0, 0, w, h, rng, 4000, 'rgba(255, 240, 220, 0.12)', 'rgba(30, 18, 10, 0.14)');
+}
+
+function paintGravel(ctx: CanvasRenderingContext2D, bctx: CanvasRenderingContext2D, x0: number, w: number, h: number, rng: SeededRNG): void {
+  ctx.fillStyle = '#bfa886';
+  ctx.fillRect(x0, 0, w, h);
+  bctx.fillStyle = '#707070';
+  bctx.fillRect(x0, 0, w, h);
+  for (let i = 0; i < 5200; i++) {
+    const r = rng.range(0.6, 2.6);
+    const x = x0 + rng.range(0, w);
+    const y = rng.range(0, h);
+    const t = rng.range(-40, 40);
+    ctx.fillStyle = `rgba(${Math.round(196 + t)}, ${Math.round(176 + t)}, ${Math.round(144 + t)}, 0.85)`;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    bctx.fillStyle = `rgba(${Math.round(170 + t)}, ${Math.round(170 + t)}, ${Math.round(170 + t)}, 0.9)`;
+    bctx.beginPath();
+    bctx.arc(x, y, r, 0, Math.PI * 2);
+    bctx.fill();
+  }
+}
+
+/**
+ * 1024x1024 refined road surface atlas + bump (4 seamless vertical strips, see ROAD_STRIP_*).
+ * Returns { map: null, bumpMap: null } safely in headless Node Vitest environments.
+ */
+export function createRoadAtlasTexture(style: RoadAtlasStyle, seed: number): TexturePair {
+  const size = 512;
+  const albedo = createCanvas(size, size, HI_RES);
+  const bump = createCanvas(size, size, HI_RES);
+  if (!albedo || !bump) {
+    return { map: null, bumpMap: null };
+  }
+  const rng = new SeededRNG(seed);
+  const sw = size / 4;
+  let painters: StripPainter[];
+  if (style === 'european') {
+    painters = [
+      paintAsphalt,
+      (c, b, x, w, h, r) => paintSetts(c, b, x, w, h, r, 9, 7, [128, 118, 106], 22, '#4e463e'),
+      (c, b, x, w, h, r) => paintFlagstones(c, b, x, w, h, r, [204, 194, 176], 3),
+      (c, b, x, w, h, r) => paintSetts(c, b, x, w, h, r, 14, 10, [196, 178, 150], 18, '#7c6c58'),
+    ];
+  } else if (style === 'levant') {
+    painters = [
+      (c, b, x, w, h, r) => paintSetts(c, b, x, w, h, r, 22, 14, [222, 206, 178], 16, '#8e7a5e'),
+      (c, b, x, w, h, r) => paintDirtRoad(c, b, x, w, h, r, '#b8946a', 'rgba(120, 88, 58, 0.55)', 'rgba(150, 140, 92, 0.7)', false),
+      (c, b, x, w, h, r) => paintFlagstones(c, b, x, w, h, r, [214, 200, 172], 2),
+      paintGravel,
+    ];
+  } else {
+    painters = [
+      (c, b, x, w, h, r) => paintDirtRoad(c, b, x, w, h, r, '#dfe6ec', 'rgba(104, 82, 62, 0.75)', 'rgba(250, 252, 255, 0.9)', true),
+      (c, b, x, w, h, r) => paintDirtRoad(c, b, x, w, h, r, '#7d6550', 'rgba(70, 52, 38, 0.6)', 'rgba(236, 242, 248, 0.85)', true),
+      paintPlanks,
+      (c, b, x, w, h, r) => paintDirtRoad(c, b, x, w, h, r, '#eef3f7', 'rgba(170, 182, 196, 0.5)', 'rgba(255, 255, 255, 0.9)', true),
+    ];
+  }
+  for (let i = 0; i < 4; i++) {
+    albedo.ctx.save();
+    albedo.ctx.beginPath();
+    albedo.ctx.rect(i * sw, 0, sw, size);
+    albedo.ctx.clip();
+    bump.ctx.save();
+    bump.ctx.beginPath();
+    bump.ctx.rect(i * sw, 0, sw, size);
+    bump.ctx.clip();
+    painters[i]!(albedo.ctx, bump.ctx, i * sw, sw, size, rng);
+    albedo.ctx.restore();
+    bump.ctx.restore();
+  }
+  return {
+    map: finalizeTexture(albedo.canvas, { srgb: true, anisotropy: 8 }),
+    bumpMap: finalizeTexture(bump.canvas, { srgb: false, anisotropy: 8 }),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// v1.2 Vegetation atlas: bark grain (bottom) + broadleaf foliage (top-left) + needles (top-right)
+// ---------------------------------------------------------------------------------------------
+
+export type VegetationAtlasStyle = 'temperate' | 'mediterranean' | 'taiga';
+
+export const VEG_BARK_UV = { u0: 0.02, v0: 0.02, u1: 0.98, v1: 0.28 } as const;
+export const VEG_LEAF_UV = { u0: 0.02, v0: 0.34, u1: 0.48, v1: 0.98 } as const;
+export const VEG_NEEDLE_UV = { u0: 0.52, v0: 0.34, u1: 0.98, v1: 0.98 } as const;
+
+/**
+ * 1024x1024 bright-neutral vegetation atlas (multiplied by per-part vertex colors): furrowed bark
+ * grain, layered leafy lobes with sunlit/shaded depth, and fine needle sprays.
+ * Returns null safely in headless Node Vitest environments.
+ */
+export function createVegetationAtlasTexture(
+  style: VegetationAtlasStyle,
+  seed: number,
+): THREE.CanvasTexture | null {
+  const size = 512;
+  const c = createCanvas(size, size, HI_RES);
+  if (!c) return null;
+  const { ctx } = c;
+  const rng = new SeededRNG(seed);
+
+  // Bark region (canvas y 368..502 == v 0.02..0.28)
+  const barkY0 = size * 0.7;
+  const barkH = size * 0.3;
+  ctx.fillStyle = style === 'taiga' ? '#d8cfc6' : style === 'mediterranean' ? '#d6cdbf' : '#cfc4b6';
+  ctx.fillRect(0, barkY0, size, barkH);
+  for (let i = 0; i < 520; i++) {
+    const x = rng.range(0, size);
+    const len = rng.range(10, 60);
+    const y = barkY0 + rng.range(-10, barkH);
+    ctx.strokeStyle = rng.chance(0.6) ? 'rgba(70, 52, 38, 0.45)' : 'rgba(250, 240, 228, 0.25)';
+    ctx.lineWidth = rng.range(0.6, 2.4);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.bezierCurveTo(x + rng.range(-3, 3), y + len * 0.33, x + rng.range(-3, 3), y + len * 0.66, x + rng.range(-2, 2), y + len);
+    ctx.stroke();
+  }
+  if (style === 'taiga') {
+    // Birch-like lenticels & lichen
+    for (let i = 0; i < 140; i++) {
+      ctx.fillStyle = rng.chance(0.5) ? 'rgba(40, 36, 30, 0.4)' : 'rgba(150, 170, 120, 0.3)';
+      ctx.fillRect(rng.range(0, size), barkY0 + rng.range(0, barkH), rng.range(4, 12), rng.range(1, 2.4));
+    }
+  }
+  paintFineGrain(ctx, 0, barkY0, size, barkH, rng, 5000, 'rgba(255, 245, 230, 0.15)', 'rgba(40, 28, 18, 0.2)');
+
+  // Broadleaf region (canvas x 10..246, y 10..338)
+  const lx0 = size * 0.02;
+  const lw = size * 0.46;
+  const ly0 = size * 0.02;
+  const lh = size * 0.64;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(lx0 - 6, ly0 - 6, lw + 12, lh + 12);
+  ctx.clip();
+  ctx.fillStyle = '#9fa98f';
+  ctx.fillRect(lx0 - 6, ly0 - 6, lw + 12, lh + 12);
+  const leafLen = style === 'mediterranean' ? 7.5 : 6;
+  const leafWid = style === 'mediterranean' ? 1.8 : 3.4;
+  for (let i = 0; i < 5200; i++) {
+    const x = lx0 - 6 + rng.range(0, lw + 12);
+    const y = ly0 - 6 + rng.range(0, lh + 12);
+    const depth = rng.next();
+    const v = Math.round(150 + depth * 105);
+    const tint = style === 'mediterranean' ? [v - 6, v, v - 10] : [v - 10, v, v - 22];
+    ctx.fillStyle = `rgb(${clamp(tint[0]!, 0, 255)}, ${clamp(tint[1]!, 0, 255)}, ${clamp(tint[2]!, 0, 255)})`;
+    ctx.beginPath();
+    ctx.ellipse(x, y, leafLen * rng.range(0.7, 1.2), leafWid * rng.range(0.7, 1.2), rng.range(0, Math.PI), 0, Math.PI * 2);
+    ctx.fill();
+    if (depth > 0.7) {
+      ctx.strokeStyle = 'rgba(120, 130, 100, 0.35)';
+      ctx.lineWidth = 0.4;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // Needle region (canvas x 266..502, y 10..338)
+  const nx0 = size * 0.52;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(nx0 - 6, ly0 - 6, lw + 12, lh + 12);
+  ctx.clip();
+  ctx.fillStyle = '#8e9a88';
+  ctx.fillRect(nx0 - 6, ly0 - 6, lw + 12, lh + 12);
+  for (let i = 0; i < 900; i++) {
+    const x = nx0 - 6 + rng.range(0, lw + 12);
+    const y = ly0 - 6 + rng.range(0, lh + 12);
+    const depth = rng.next();
+    const v = Math.round(140 + depth * 115);
+    ctx.strokeStyle = `rgba(${v - 12}, ${v}, ${v - 8}, 0.9)`;
+    ctx.lineWidth = 0.7;
+    const ang = rng.range(Math.PI * 0.35, Math.PI * 0.65);
+    const twigLen = rng.range(8, 18);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    const ex = x + Math.cos(ang) * twigLen;
+    const ey = y + Math.sin(ang) * twigLen;
+    ctx.lineTo(ex, ey);
+    for (let k = 0; k < 7; k++) {
+      const t = k / 7;
+      const px = x + (ex - x) * t;
+      const py = y + (ey - y) * t;
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + Math.cos(ang + 0.9) * 3.4, py + Math.sin(ang + 0.9) * 3.4);
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + Math.cos(ang - 0.9) * 3.4, py + Math.sin(ang - 0.9) * 3.4);
+    }
+    ctx.stroke();
+  }
+  if (style === 'taiga') {
+    for (let i = 0; i < 260; i++) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(nx0 + rng.range(0, lw), ly0 + rng.range(0, lh), rng.range(2, 7), rng.range(1, 3), rng.range(-0.3, 0.3), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  return finalizeTexture(c.canvas, { srgb: true, anisotropy: 8 });
 }

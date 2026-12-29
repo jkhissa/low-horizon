@@ -32,6 +32,11 @@ export interface ColoredGeometryPart {
   matrix?: THREE.Matrix4;
   /** Optional UV sub-rectangle remapping (used for combined facade/roof texture atlases). */
   uvRect?: UVRect;
+  /**
+   * Replace faceted normals with radial normals from the part's local origin before transforming.
+   * Gives low-poly foliage lobes / domes a soft, rounded, painterly shading.
+   */
+  softNormals?: boolean;
 }
 
 export interface InstancedMeshOptions {
@@ -42,7 +47,6 @@ export interface InstancedMeshOptions {
 const _dummy = new THREE.Object3D();
 const _color = new THREE.Color();
 const _v3 = new THREE.Vector3();
-const _nMat = new THREE.Matrix3();
 
 /**
  * Builds a single vertex-colored + UV-preserving BufferGeometry from multiple sub-geometries.
@@ -58,19 +62,26 @@ export function mergeColoredGeometries(
   for (const part of parts) {
     const src = part.geometry;
     const nonIndexed = src.index ? src.toNonIndexed() : src.clone();
-    if (part.matrix) {
-      nonIndexed.applyMatrix4(part.matrix);
+    if (part.softNormals) {
+      const pAttr = nonIndexed.getAttribute('position');
+      const normals = new Float32Array(pAttr.count * 3);
+      for (let i = 0; i < pAttr.count; i++) {
+        _v3.fromBufferAttribute(pAttr, i);
+        if (_v3.lengthSq() < 1e-10) _v3.set(0, 1, 0);
+        _v3.normalize();
+        normals[i * 3] = _v3.x;
+        normals[i * 3 + 1] = _v3.y;
+        normals[i * 3 + 2] = _v3.z;
+      }
+      nonIndexed.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     }
     if (!nonIndexed.getAttribute('normal')) {
       nonIndexed.computeVertexNormals();
-    } else if (part.matrix) {
-      // Re-transform normals cleanly for non-uniform scales
-      const nAttr = nonIndexed.getAttribute('normal');
-      _nMat.getNormalMatrix(part.matrix);
-      for (let i = 0; i < nAttr.count; i++) {
-        _v3.fromBufferAttribute(nAttr, i).applyMatrix3(_nMat).normalize();
-        nAttr.setXYZ(i, _v3.x, _v3.y, _v3.z);
-      }
+    }
+    if (part.matrix) {
+      // BufferGeometry.applyMatrix4 transforms positions AND normals (via the normal matrix,
+      // correct for non-uniform scales), so normals must not be transformed a second time.
+      nonIndexed.applyMatrix4(part.matrix);
     }
 
     const posAttr = nonIndexed.getAttribute('position');
