@@ -82,6 +82,42 @@ export const AN2_CONFIG: AircraftConfig = {
   cockpitFov: 64,
 };
 
+export interface AircraftResponseTuning {
+  /** Exponential response time constant (s) for roll angular-rate inertia. */
+  readonly rollTau: number;
+  /** Exponential response time constant (s) for pitch angular-rate inertia. */
+  readonly pitchTau: number;
+  /** Exponential response time constant (s) for rudder yaw angular-rate inertia. */
+  readonly yawTau: number;
+  /** Exponential response time constant (s) for coordinated bank-to-turn yaw smoothing. */
+  readonly turnTau: number;
+  /** Exponential response time constant (s) for hands-off upright assist smoothing. */
+  readonly assistTau: number;
+}
+
+export const MIG29_RESPONSE_TUNING: AircraftResponseTuning = {
+  rollTau: 0.14,
+  pitchTau: 0.18,
+  yawTau: 0.22,
+  turnTau: 0.18,
+  assistTau: 0.08,
+};
+
+export const AN2_RESPONSE_TUNING: AircraftResponseTuning = {
+  rollTau: 0.20,
+  pitchTau: 0.24,
+  yawTau: 0.28,
+  turnTau: 0.24,
+  assistTau: 0.085,
+};
+
+export const AIRCRAFT_RESPONSE_TUNING: Readonly<
+  Record<AircraftId, AircraftResponseTuning>
+> = {
+  mig29: MIG29_RESPONSE_TUNING,
+  an2: AN2_RESPONSE_TUNING,
+};
+
 export const AIRCRAFT_CONFIGS: Readonly<Record<AircraftId, AircraftConfig>> = {
   mig29: MIG29_CONFIG,
   an2: AN2_CONFIG,
