@@ -338,6 +338,7 @@ export class GameApp {
     this.renderer.setHangarMode(false);
     this.renderer.applyAtmosphere(world.atmosphere);
     this.renderer.scene.add(world.root);
+    this.renderer.refineTextures?.(world.root);
 
     const ambientEntities = world.createAmbientEntities();
     this.entityManager.setDensityScale(density);
@@ -1045,6 +1046,7 @@ export class GameApp {
     this.activeAircraftVisual = this.aircraftFactory.createVisual(id);
     this.activeAircraftVisual.cockpitFrame.visible = false;
     this.renderer.scene.add(this.activeAircraftVisual.root);
+    this.renderer.refineTextures?.(this.activeAircraftVisual.root);
   }
 
   private teardownWorld(): void {
